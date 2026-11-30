@@ -1188,7 +1188,7 @@ test('5 & 6. Locator waitFor/locator/filter/first/nth/all and Element/Locator is
   fake.createNode({ tagName: 'span', classes: ['title'], text: 'Beta Pro' }, card3);
   const buy3 = fake.createNode({ tagName: 'button', classes: ['buy'], text: 'Buy' }, card3);
 
-  const cb = fake.createNode({
+  fake.createNode({
     tagName: 'input',
     id: 'agree',
     type: 'checkbox',

@@ -99,6 +99,7 @@ export interface LaunchOptions extends WaitOptions, ConnectionOptions {
    */
   prepareProfile?: (directory: string, options: ProfilePreparation) => void | Promise<void>;
   args?: string[];
+  /** Defaults to 'pipe' unless detached is true (which defaults to 'websocket'). */
   transport?: 'websocket' | 'pipe';
   /** Defaults to all. none discovers targets without constructing Tab/Frame models. */
   attach?: AttachPolicy;
@@ -507,9 +508,40 @@ export class BrowserProcess {
       stderrStatus: this.detached ? 'discarded' : this.child.stderr ? 'captured' : 'unavailable',
     };
   }
-  /** @internal Refresh helper-owned stderr before taking a startup failure snapshot. */
+  /** @internal Refresh helper-owned or exiting child stderr before taking a startup failure snapshot. */
   async captureDiagnostics(): Promise<void> {
-    await this.guardian?.snapshot();
+    if (this.guardian) {
+      await this.guardian.snapshot();
+      return;
+    }
+    if (!this.exited) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          this.child.off('exit', done);
+          this.child.off('close', done);
+          resolve();
+        };
+        const timer = setTimeout(done, 150);
+        timer.unref();
+        this.child.once('exit', done);
+        this.child.once('close', done);
+      });
+    }
+    if (this.exited && this.child.stderr && !this.child.stderr.readableEnded) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          this.child.stderr?.off('end', done);
+          this.child.stderr?.off('close', done);
+          resolve();
+        };
+        const timer = setTimeout(done, 50);
+        timer.unref();
+        this.child.stderr!.once('end', done);
+        this.child.stderr!.once('close', done);
+      });
+    }
   }
   static async start(
     options: LaunchOptions = {},
@@ -611,10 +643,6 @@ export class BrowserProcess {
       );
     }
     const temporary = !options.userDataDir;
-    if (!temporary && options.webRtcIPHandlingPolicy)
-      throw new TypeError(
-        'WebRTC policy preparation requires an owned temporary profile; persistent profiles must be configured by their owner',
-      );
     if (options.lang) new Intl.Locale(options.lang);
     if (options.windowSize) {
       const { width, height } = options.windowSize;
@@ -662,13 +690,6 @@ export class BrowserProcess {
     let display: XvfbSession | undefined;
     let empty = temporary;
     try {
-      if (options.webRtcIPHandlingPolicy) {
-        await updateProfileSettings(profile, {
-          preferences: {
-            webrtc: { ip_handling_policy: options.webRtcIPHandlingPolicy },
-          },
-        });
-      }
       if (!temporary) {
         await mkdir(profile, { recursive: true });
         lock = await acquireProfileLock(profile);
@@ -678,8 +699,19 @@ export class BrowserProcess {
         await removeStaleActivePort(profile);
         await checkNativeProfileLock(profile);
       }
+      if (!empty && options.webRtcIPHandlingPolicy)
+        throw new TypeError(
+          'WebRTC policy preparation requires a new or empty profile; existing persistent profiles must be configured by their owner',
+        );
       if (options.nativeEnvironment && !empty)
         throw new TypeError('Native environment requires a new or empty profile');
+      if (options.webRtcIPHandlingPolicy) {
+        await updateProfileSettings(profile, {
+          preferences: {
+            webrtc: { ip_handling_policy: options.webRtcIPHandlingPolicy },
+          },
+        });
+      }
       if (options.prepareProfile) {
         const wait = step();
         const timeout = wait.timeout!;
@@ -716,7 +748,7 @@ export class BrowserProcess {
         args.push(`--window-size=${options.windowSize.width},${options.windowSize.height}`);
       if (options.proxyServer) args.push(`--proxy-server=${options.proxyServer}`);
       if (options.proxyBypassList) args.push(`--proxy-bypass-list=${options.proxyBypassList}`);
-      const pipe = options.transport === 'pipe';
+      const pipe = (options.transport ?? (options.detached ? 'websocket' : 'pipe')) === 'pipe';
       args.push(
         ...(pipe
           ? ['--remote-debugging-pipe']

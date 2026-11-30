@@ -1,5 +1,5 @@
 /** Pure, seeded motion plans. All sampling happens in Node, never in a page or Worker. */
-export type Random = () => number;
+type Random = () => number;
 export function normal(random: Random): number {
   return (
     Math.sqrt(-2 * Math.log(Math.max(Number.EPSILON, random()))) * Math.cos(2 * Math.PI * random())
@@ -18,7 +18,7 @@ export function minimumJerk(t: number): number {
 export function fittsDuration(distance: number, width: number): number {
   return Math.min(1800, 70 + 90 * Math.log2(1 + distance / Math.max(1, width)));
 }
-export interface MotionPoint {
+interface MotionPoint {
   x: number;
   y: number;
   delay: number;
@@ -89,11 +89,41 @@ export function motionPlan(
       });
     }
   }
+  // Secondary physiological tremor harmonic (18-26 Hz) + non-uniform sample cadence on auto-timed paths.
+  if (steps > 2) {
+    const subAmplitude = amplitude * (0.12 + random() * 0.14);
+    const subFrequency = 18 + random() * 8;
+    const subPhase = random() * Math.PI * 2;
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const subNoise =
+        Math.sin(subPhase + (2 * Math.PI * subFrequency * duration * t) / 1000) *
+        subAmplitude *
+        Math.sin(Math.PI * t);
+      result[i - 1]!.x += nx * subNoise;
+      result[i - 1]!.y += ny * subNoise;
+    }
+  }
+  if (options.duration === undefined && duration > 0 && steps > 1) {
+    const weights = Array.from({ length: steps }, () =>
+      Math.max(0.55, Math.min(1.65, Math.exp(normal(random) * 0.16))),
+    );
+    const weightSum = weights.reduce((a, b) => a + b, 0);
+    let assigned = 0;
+    for (let i = 0; i < steps; i++) {
+      const d =
+        i === steps - 1
+          ? Math.max(Number.EPSILON, duration - assigned)
+          : (duration * weights[i]!) / weightSum;
+      result[i]!.delay = d;
+      assigned += d;
+    }
+  }
   // A curve bulging past the top or left edge would leave the document (mouseleave).
   if (from.x >= 0 && to.x >= 0) for (const point of result) point.x = Math.max(0, point.x);
   if (from.y >= 0 && to.y >= 0) for (const point of result) point.y = Math.max(0, point.y);
   // Avoid floating point drift at the final hit-tested position.
-  Object.assign(result[result.length - 1]!, to);
+  Object.assign(result[result.length - 1]!, { x: to.x, y: to.y });
   return result;
 }
 const rows = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];

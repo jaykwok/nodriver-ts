@@ -51,6 +51,8 @@ const FLAGS = [
   '--read-only',
   '--expose-existing-tabs',
   '--allow-handoff',
+  '--allow-network-body',
+  '--allow-console-runtime',
   '--mcp-compat',
 ];
 
@@ -83,6 +85,8 @@ function parse(args: string[]): Parsed {
         launch.headless = headless;
       } else if (option === '--read-only') options.readOnly = true;
       else if (option === '--expose-existing-tabs') options.exposeExistingTabs = true;
+      else if (option === '--allow-network-body') options.allowNetworkBody = true;
+      else if (option === '--allow-console-runtime') options.allowConsoleRuntime = true;
       else options.humanInteraction = true;
       continue;
     }
@@ -112,6 +116,8 @@ function parse(args: string[]): Parsed {
       options.proxy = value;
     else if (option === '--input-policy' && ['instant', 'human'].includes(value))
       options.inputPolicy = { mode: value as 'instant' | 'human' };
+    else if (option === '--toolset' && ['core', 'full'].includes(value))
+      options.toolset = value as 'core' | 'full';
     else if (option === '--disable-tool')
       disabled.push(
         ...value
@@ -137,6 +143,8 @@ function parse(args: string[]): Parsed {
       Object.assign(limits, { [LIMITS[option]!]: Number(value) });
     else throw new TypeError(`Unknown option or invalid value: ${option}`);
   }
+  if (launch.virtualDisplay && launch.headless === true)
+    throw new TypeError('--virtual-display requires headful mode; do not combine with --headless');
   if (disabled.length) options.disabledTools = disabled;
   if (endpoint) {
     if (args.some((v) => LAUNCH_ONLY.includes(v)))
@@ -186,6 +194,7 @@ Browser
                                       and sets --password-store=basic (see docs/mcp.md)
 
 Tools
+  --toolset core|full                 full (default) or core (omits environment/input_policy schemas)
   --input-policy instant|human        default per-tab input policy
   --read-only                         observation, navigation and tab lifecycle tools only
   --disable-tool NAME[,NAME]          repeatable
@@ -194,6 +203,8 @@ Tools
   --remote-handoff                    let a user operate a tab from a loopback viewer page (http)
   --remote-handoff-link-in-result     also put its link in the tool result, visible to the model
   --allow-handoff                     allow browser_handoff without an explicit --headful
+  --allow-network-body                allow browser_network action "body" (text/JSON, disabled in --read-only)
+  --allow-console-runtime             allow browser_console includeRuntime:true (irreversible Runtime.enable, disabled in --read-only)
 
 Limits
   --max-browsers N --contexts-per-browser N --max-leases N --lease-idle-ms N

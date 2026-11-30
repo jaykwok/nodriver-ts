@@ -19,7 +19,7 @@ export interface Rejection {
   message: string;
   data?: unknown;
 }
-export interface TransportGate {
+interface TransportGate {
   /** Returns a rejection to keep an inbound message from the SDK. */
   receive(message: JSONRPCMessage): Rejection | undefined;
   /** Observes each message the SDK sends. */

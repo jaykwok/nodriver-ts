@@ -187,10 +187,8 @@ export class Browser {
         if (browser.attachPolicy === 'all')
           await poll(
             async () => {
-              const tab = browser.tabs.find((t) => t.mainFrame?.url === 'about:blank');
-              if (!tab) return undefined;
-              await browser.attaching.get(tab.id);
-              return tab.closed ? undefined : true;
+              const tab = browser.tabs.find((t) => t.mainFrame.url === 'about:blank');
+              return tab && !tab.closed ? true : undefined;
             },
             step(),
             'Chrome startup tab',
@@ -299,6 +297,53 @@ export class Browser {
     } as Protocol.Emulation.UserAgentMetadata;
     this.baseEnvironment = { ...this.baseEnvironment, userAgent, userAgentMetadata };
     for (const t of this.tabs) await t.setEnvironment({ userAgent, userAgentMetadata });
+    // Also align SharedWorkers and ServiceWorkers before their first script runs when supported.
+    this.cdp.on('Target.attachedToTarget', (event) => {
+      if (event.targetInfo.type !== 'shared_worker' && event.targetInfo.type !== 'service_worker')
+        return;
+      const workerSession = this.connection.session(event.sessionId);
+      void (async () => {
+        try {
+          if (this.baseEnvironment.userAgent) {
+            await workerSession
+              .sendWith(
+                'Emulation.setUserAgentOverride',
+                { timeout: 2000 },
+                {
+                  userAgent: this.baseEnvironment.userAgent,
+                  userAgentMetadata: this.baseEnvironment.userAgentMetadata,
+                },
+              )
+              .catch(() => {});
+          }
+          if (this.baseEnvironment.timezone) {
+            await workerSession
+              .sendWith(
+                'Emulation.setTimezoneOverride',
+                { timeout: 2000 },
+                { timezoneId: this.baseEnvironment.timezone },
+              )
+              .catch(() => {});
+          }
+        } finally {
+          await workerSession
+            .sendWith('Runtime.runIfWaitingForDebugger', { timeout: 2000 })
+            .catch(() => {});
+          await this.cdp
+            .sendWith('Target.detachFromTarget', { timeout: 2000 }, { sessionId: event.sessionId })
+            .catch(() => {});
+          this.connection.detach(event.sessionId);
+        }
+      })();
+    });
+    await this.cdp
+      .send('Target.setAutoAttach', {
+        autoAttach: true,
+        waitForDebuggerOnStart: true,
+        flatten: true,
+        filter: [{ type: 'shared_worker' }, { type: 'service_worker' }, { exclude: true }],
+      })
+      .catch(() => {});
   }
   /** Input policy of tabs opened later in contexts without their own default. */
   get defaultInputPolicy(): InputPolicy | undefined {
@@ -550,7 +595,6 @@ export class Browser {
           this.contextMap.set(contextKey, context);
         }
         tab = new Tab(this, context, info.targetId, session);
-        this.tabMap.set(info.targetId, tab);
         await bounded(tab.initialize(), sharedWait(), 'Tab initialization');
         sharedWait();
         if (!entry.ownedByBrowser && entry.waiters === 0) {
@@ -558,6 +602,7 @@ export class Browser {
         }
         entry.done = true;
         if (!tab.closed) {
+          this.tabMap.set(info.targetId, tab);
           tab.markReady();
           this.tabCreated.emit(tab);
         }

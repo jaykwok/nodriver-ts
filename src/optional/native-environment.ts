@@ -130,13 +130,19 @@ export async function resolveProxyEnvironment(
             }
             const chunks: Buffer[] = [];
             let bytes = 0;
+            let overflow = false;
             response.on('data', (chunk: Buffer) => {
+              if (overflow) return;
               bytes += chunk.length;
-              if (bytes > 65536) reject(new RangeError('Environment probe exceeds 64 KiB'));
-              else chunks.push(chunk);
+              if (bytes > 65536) {
+                overflow = true;
+                reject(new RangeError('Environment probe exceeds 64 KiB'));
+                req.destroy();
+              } else chunks.push(chunk);
             });
             response.on('error', reject);
             response.on('end', () => {
+              if (overflow) return;
               try {
                 const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
                 if (

@@ -28,21 +28,21 @@
 
 ## 核心能力
 
-| 能力     | 支持的行为                                                                                                                                                                                                                                         |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 协议     | 官方命令参数元组、返回值与事件类型；乱序响应、session 路由、超时、AbortSignal、迟到消息、断开拒绝和监听清理；Pipe 拆包/粘包、UTF-8、长度上限与 EOF                                                                                                 |
-| 生命周期 | Chrome 路径探测、临时/持久 profile、回环 WebSocket、Pipe、外部连接；幂等关闭与启动失败清理；关闭时先给 Chrome 10 秒自行退出，之后在 Windows 上终止浏览器进程、在 macOS 和 Linux 上终止其进程组，并等待退出后再删除临时 profile；不删除外部 profile |
-| 页面     | 新建/关闭、弹出页、历史、重定向、hash/SPA、DOMContentLoaded/load/commit/networkidle、BFCache（含嵌套 frame）、渲染进程崩溃与 reload、窗口、内容、资源、PDF                                                                                         |
-| frame    | 同进程 iframe、OOPIF、嵌套 OOPIF、递归附加、进程内外切换、所属 session/上下文、句柄按文档代次失效                                                                                                                                                  |
-| DOM      | CSS、XPath、最小文本、open/closed shadow root、元素作用域；DOM 辅助与 `Element.evaluate` 在隔离世界运行，`Tab`/`Frame.evaluate` 默认在主世界运行                                                                                                   |
-| 输入     | 滚动、稳定/可见/启用/命中检查、遮挡与父 iframe 命中、变换后的 quad、悬停投递确认；中文/emoji、焦点与选区、物理按键、文件输入、select/checkbox、指针拖动；可选 human 策略                                                                           |
-| 求值     | Promise、exceptionDetails、顶层特殊数值/BigInt/undefined、JSHandle、对象释放、导航与崩溃失效、不重放副作用                                                                                                                                         |
-| 状态     | Cookie 保存与恢复、local/sessionStorage、Cookie + localStorage 快照（含 iframe 与已关闭标签页的源）、按需导出的 sessionStorage 与 IndexedDB、已保存状态的 AES-256-GCM 加密、权限、20 个 BrowserContext 隔离与订阅回收                              |
-| 文件     | PNG/JPEG/WebP、全页与元素截图、PDF、GUID 命名下载及完成/取消、saveAs、上传                                                                                                                                                                         |
-| 网络     | Fetch 拦截/替换/失败、认证、响应与响应体、请求头/缓存/离线；覆盖页面及递归 OOPIF session                                                                                                                                                           |
-| 代理     | Chrome 直接代理、每个上下文独立代理、经 proxy-chain 转发的认证 HTTP(S)/SOCKS 上游                                                                                                                                                                  |
-| 环境     | 显式视口/DPR、时区、locale、UA 与 Client Hints、地理位置；结构化诊断与显式对齐，见 [环境](environment.md)；Linux 上的进程时区与语言，见 [原生启动环境](native-environment.md)                                                                      |
-| MCP      | stdio、本地 HTTP、socket、InMemory 共用 26 个默认工具、3 个目录受限的可选文件工具以及 HTTP 可选工具 `browser_handoff_wait`；租约、受控浏览器池、状态资源与订阅、进度、取消、人工接管和 HTTP 上的远程人工接管，见 [MCP](mcp.md)                     |
+| 能力     | 支持的行为                                                                                                                                                                                                                                                                                          |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 协议     | 官方命令参数元组、返回值与事件类型；乱序响应、session 路由、超时、AbortSignal、迟到消息、断开拒绝和监听清理；Pipe 拆包/粘包、UTF-8、长度上限与 EOF                                                                                                                                                  |
+| 生命周期 | Chrome 路径探测、临时/持久 profile、回环 WebSocket、Pipe、外部连接；幂等关闭与启动失败清理；关闭时先给 Chrome 10 秒自行退出，之后在 Windows 上终止浏览器进程、在 macOS 和 Linux 上终止其进程组，并等待退出后再删除临时 profile；不删除外部 profile                                                  |
+| 页面     | 新建/关闭、弹出页、历史、重定向、hash/SPA、DOMContentLoaded/load/commit/networkidle、BFCache（含嵌套 frame）、渲染进程崩溃与 reload、窗口、内容、资源、PDF                                                                                                                                          |
+| frame    | 同进程 iframe、OOPIF、嵌套 OOPIF、递归附加、进程内外切换、所属 session/上下文、句柄按文档代次失效                                                                                                                                                                                                   |
+| DOM      | CSS、XPath、最小文本、open/closed shadow root、元素作用域；DOM 辅助与 `Element.evaluate` 在隔离世界运行，`Tab`/`Frame.evaluate` 默认在主世界运行                                                                                                                                                    |
+| 输入     | 滚动、稳定/可见/启用/命中检查、遮挡与父 iframe 命中、变换后的 quad、悬停投递确认；中文/emoji、焦点与选区、物理按键、文件输入、select/checkbox、指针拖动；可选 human 策略                                                                                                                            |
+| 求值     | Promise、exceptionDetails、顶层特殊数值/BigInt/undefined、JSHandle、对象释放、导航与崩溃失效、不重放副作用                                                                                                                                                                                          |
+| 状态     | Cookie 保存与恢复、local/sessionStorage、Cookie + localStorage 快照（含 iframe 与已关闭标签页的源）、按需导出的 sessionStorage 与 IndexedDB、已保存状态的 AES-256-GCM 加密、权限、20 个 BrowserContext 隔离与订阅回收                                                                               |
+| 文件     | PNG/JPEG/WebP、全页与元素截图、PDF、GUID 命名下载及完成/取消、saveAs、上传                                                                                                                                                                                                                          |
+| 网络     | Fetch 拦截/替换/失败、认证、响应与响应体、请求头/缓存/离线；覆盖页面及递归 OOPIF session                                                                                                                                                                                                            |
+| 代理     | Chrome 直接代理、每个上下文独立代理、经 proxy-chain 转发的认证 HTTP(S)/SOCKS 上游                                                                                                                                                                                                                   |
+| 环境     | 显式视口/DPR、时区、locale、UA 与 Client Hints、地理位置；结构化诊断与显式对齐，见 [环境](environment.md)；Linux 上的进程时区与语言，见 [原生启动环境](native-environment.md)                                                                                                                       |
+| MCP      | stdio、本地 HTTP、socket、InMemory 共用 28 个默认工具（`--toolset core` 为 26 个）、3 个目录受限的可选文件工具以及 HTTP 可选工具 `browser_handoff_wait`（全开共 32 个）；租约、受控浏览器池、状态资源、按标签页参数化资源模板与订阅、进度、取消、人工接管和 HTTP 上的远程人工接管，见 [MCP](mcp.md) |
 
 ## 限制
 

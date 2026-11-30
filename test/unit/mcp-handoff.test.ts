@@ -124,7 +124,7 @@ const start = async (f: Fixture, extra: Record<string, unknown> = {}) => {
   return data as { handoffId: string; expiresAt: number; url: string };
 };
 const frame = (f: Fixture, sessionId = 1) => {
-  const tab = f.browser.tabs.find((t) => t.id === f.tabId)!;
+  const tab = f.session.tab(f.tabId);
   f.chrome.emit(
     'Page.screencastFrame',
     { data: Buffer.from('jpeg').toString('base64'), metadata, sessionId },

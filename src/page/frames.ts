@@ -128,6 +128,8 @@ export class Frame {
   url = '';
   name = '';
   loaderId = '';
+  /** @internal Loader reported idle by the owning CDP session. */
+  networkIdleLoader?: string;
   parentId?: string;
   private main?: { generation: number; promise: Promise<number> };
   private isolated?: { generation: number; promise: Promise<number> };
@@ -153,6 +155,7 @@ export class Frame {
   }
   invalidate(): void {
     this.generation++;
+    this.networkIdleLoader = undefined;
     this.main = undefined;
     this.isolated = undefined;
   }
@@ -463,6 +466,8 @@ export class FrameManager {
   readonly sessions = new Set<Session>();
   private sessionFrames = new Map<Session, string>();
   readonly changes: EventHub<{ frame: Frame; sameDocument: boolean; restored?: boolean }>;
+  /** @internal Emitted for every frame retired from the tree. */
+  readonly retired: EventHub<Frame>;
   readonly setup = new Map<string, Promise<void>>();
   readonly worldName = randomUUID();
   private disposed = false;
@@ -474,6 +479,7 @@ export class FrameManager {
     this.tab = tab;
     this.session = session;
     this.changes = new EventHub((error) => this.tab.reportError(error));
+    this.retired = new EventHub((error) => this.tab.reportError(error));
     this.track(session);
   }
   /** Adds a page or OOPIF session and routes only its events to this manager. */
@@ -540,7 +546,10 @@ export class FrameManager {
     for (const child of frame.children) this.retire(child);
     frame.invalidate();
     frame.detached = true;
-    if (this.frames.get(frame.id) === frame) this.frames.delete(frame.id);
+    if (this.frames.get(frame.id) === frame) {
+      this.frames.delete(frame.id);
+      this.retired.emit(frame);
+    }
   }
   private async restoreTree(frame: Frame, session: Session): Promise<void> {
     const generation = frame.generation;
@@ -594,17 +603,19 @@ export class FrameManager {
       const e = p as Protocol.Target.AttachedToTargetEvent;
       const child = session.connection.session(e.sessionId);
       if (e.targetInfo.type !== 'iframe') {
-        void child
-          .sendWith('Runtime.runIfWaitingForDebugger', { timeout: 2000 })
-          .catch((error) => {
+        void (async () => {
+          try {
+            await this.tab.applyWorkerEnvironment(child);
+            await child.sendWith('Runtime.runIfWaitingForDebugger', { timeout: 2000 });
+          } catch (error) {
             if (!child.closed) this.tab.reportError(error);
-          })
-          .finally(async () => {
+          } finally {
             await session
               .sendWith('Target.detachFromTarget', { timeout: 2000 }, { sessionId: e.sessionId })
               .catch(() => {});
             session.connection.detach(e.sessionId);
-          });
+          }
+        })();
         return;
       }
       this.track(child);
@@ -635,6 +646,11 @@ export class FrameManager {
         .finally(() => {
           this.setup.delete(e.sessionId);
         });
+    } else if (event.method === 'Page.lifecycleEvent') {
+      const e = p as Protocol.Page.LifecycleEventEvent;
+      const frame = this.frames.get(e.frameId);
+      if (frame?.session === session && e.name === 'networkIdle' && e.loaderId === frame.loaderId)
+        frame.networkIdleLoader = e.loaderId;
     } else if (event.method === 'Page.frameAttached') {
       const e = p as Protocol.Page.FrameAttachedEvent;
       const f = this.frames.get(e.frameId);
@@ -690,6 +706,7 @@ export class FrameManager {
     for (const off of this.subscriptions.values()) off();
     this.subscriptions.clear();
     this.changes.clear();
+    this.retired.clear();
     for (const f of this.frames.values()) {
       f.detached = true;
       f.invalidate();

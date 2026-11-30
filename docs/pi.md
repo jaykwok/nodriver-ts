@@ -10,12 +10,12 @@ Add `--mcp-compat` to the stdio server arguments in Pi's MCP configuration. For 
 
 ## Behavior
 
-| Entry point       | Result                                                                                  |
-| ----------------- | --------------------------------------------------------------------------------------- |
-| Default entry     | Rejects initialize 2025-11-25 before launching a browser: stdio error -32022, HTTP 400  |
-| `--mcp-compat`    | Negotiates 2025-11-25, lists 26 tools and runs browser operations                       |
-| Cancellation      | Cancelling a pending wait releases the queue; the next action runs exactly once         |
-| `browser_handoff` | Returns an unsupported-capability error, because Pi does not advertise form elicitation |
+| Entry point       | Result                                                                                               |
+| ----------------- | ---------------------------------------------------------------------------------------------------- |
+| Default entry     | Rejects initialize 2025-11-25 before launching a browser: stdio error -32022, HTTP 400               |
+| `--mcp-compat`    | Negotiates 2025-11-25, lists 28 default tools (26 with `--toolset core`) and runs browser operations |
+| Cancellation      | Cancelling a pending wait releases the queue; the next action runs exactly once                      |
+| `browser_handoff` | Returns an unsupported-capability error, because Pi does not advertise form elicitation              |
 
 ## Test
 

@@ -59,7 +59,7 @@ await tab.screenshot({ path: 'page.png', fullPage: true });
 - **Contexts and proxies.** `browser.newContext({ proxy })` isolates cookies and storage, and supports authenticated HTTP(S) and SOCKS upstream proxies.
 - **Network.** `tab.network.route()` intercepts and fulfills requests, `authenticate()` answers auth challenges and `responses` subscribes to responses. `Network.enable` is sent only when you subscribe to responses, call `enable()` or set headers, cache or offline mode.
 - **Human input.** `Browser.launch({ inputPolicy: { mode: 'human' } })` applies to every tab and popup, and `tab.setInputPolicy()` changes one tab. It turns on reproducible pointer paths, key events for US-layout characters and wheel scrolling; other text, such as CJK or emoji, is inserted with `insertText`. `fill()` replaces a value with one insertion, `type(text, { replace: true })` types over it key by key. See [input](docs/input.md).
-- **Existing browsers.** `Browser.connect({ endpoint })` attaches to every tab, or, with `attach: 'created'`, only to the tabs this client opens and their popups. `close()` then only disconnects. A remote debugging endpoint gives full control of the browser, so restrict access to it.
+- **Existing browsers.** `Browser.launch()` defaults to `transport: 'pipe'` (binding no TCP port; `detached: true` defaults to `'websocket'`). `Browser.connect({ endpoint })` attaches to every tab, or, with `attach: 'created'`, only to the tabs this client opens and their popups. `close()` then only disconnects. A remote debugging endpoint gives full control of the browser, so restrict access to it.
 - **Handoff.** Launched with `detached: true` over WebSocket, Chrome can outlive this process: `browser.release()` returns an endpoint to reconnect to later. Add `supervised: true` to have a helper end Chrome if the host dies before releasing it. See [browser handoff](docs/browser-handoff.md) and [supervised launch](docs/lifecycle-ownership-design.md).
 - **Raw sessions.** `attach: 'none'` discovers targets without creating tabs, and `attachSession()` returns independent sessions with an explicit lifecycle. See [raw sessions](docs/raw-sessions.md).
 - **Diagnostics.** `trace` (or `NODRIVER_TRACE=1`) records each command's method, session, duration and error code, never its parameters or results. `browser.drain()` waits for late replies, and launch failures report their stage and process state. See [startup diagnostics](docs/startup-diagnostics.md).
@@ -186,21 +186,21 @@ nodriver-mcp --mcp-transport http --port 3100
 
 - `--headless`, `--virtual-display`, `--user-data-dir`, `--endpoint http://127.0.0.1:9222`, `--proxy URL`
 - `--lang`, `--window-size 1280x800`, `--user-agent`
-- `--input-policy human`, `--read-only`, `--disable-tool NAME`
+- `--input-policy human`, `--toolset core|full`, `--read-only`, `--disable-tool NAME`
 - `--upload-dir`, `--download-dir`, `--state-dir`: each enables the matching file tool, restricted to that directory
 - `--state-key-env NAME`: encrypts the files of `--state-dir` with the passphrase in that environment variable
 - `--remote-handoff` (HTTP only): lets a user operate a tab through a private viewer link; see [remote handoff](docs/mcp-http.md#remote-handoff)
 
-The 26 default tools:
+The 28 default tools (use `--toolset core` for 26 core tools, omitting `browser_environment` and `browser_input_policy`):
 
 - **Tabs and navigation:** `browser_tabs`, `browser_open`, `browser_navigate`, `browser_history`, `browser_close_tab`, `browser_close`
-- **Observation:** `browser_snapshot`, `browser_find` (CSS, XPath or text), `browser_wait`, `browser_screenshot`, `browser_network`
-- **Actions:** `browser_click`, `browser_click_at`, `browser_hover`, `browser_drag`, `browser_fill`, `browser_type`, `browser_press_key`, `browser_select`, `browser_check`, `browser_scroll`, `browser_dialog`
-- **Other:** `browser_evaluate`, `browser_input_policy`, `browser_environment`, `browser_handoff` (asks the user to finish a step by hand, in the browser window or through a remote viewer link)
+- **Observation:** `browser_snapshot` (with incremental `diff: true` and truncated `landmarks`), `browser_find` (CSS, XPath, text or ARIA role/name across one or all frames), `browser_wait` (selector/ref state, visible text, URL or load state), `browser_screenshot` (`maxWidth` HiDPI cap on viewport and `marks`, plus iframe-clipped marks), `browser_network` (responses, failures, filters and host opt-in `body`), `browser_console` (`Log.enable` by default; host opt-in JS `console.*`)
+- **Actions:** `browser_click`, `browser_click_at`, `browser_hover`, `browser_drag`, `browser_fill`, `browser_type`, `browser_press_key`, `browser_select`, `browser_check`, `browser_scroll`, `browser_batch` (up to 20 sequential steps in one round trip), `browser_dialog`
+- **Other:** `browser_evaluate` (page, frame or `ref`), `browser_input_policy`, `browser_environment`, `browser_handoff` (asks the user to finish a step by hand, in the browser window or through a remote viewer link)
 
-`browser_upload`, `browser_downloads` and `browser_storage_state` appear only when their directory flag is set, and `browser_handoff_wait` only with `--remote-handoff`.
+`browser_upload`, `browser_downloads` and `browser_storage_state` appear only when their directory flag is set, and `browser_handoff_wait` only with `--remote-handoff` (up to 32 tools with all optional tools enabled).
 
-Actions other than `browser_scroll` and `browser_dialog` accept `waitFor: "auto" | "load" | "none"` and `snapshot: true`, and return what happened (`navigated`, `newTabs`, `dialog`, `tabClosed`), so an agent needs no extra round trip after each step. An action that a JavaScript dialog interrupts returns at once with `pending: true`; answer the dialog with `browser_dialog`.
+Tabs, frames and elements use compact session-scoped IDs (`t1`, `f1`, `e12`; raw CDP target and frame IDs are also accepted on input). Actions (including `browser_scroll`, `browser_batch` and `browser_upload`) accept `waitFor: "auto" | "load" | "settle" | "none"` and return what happened (`navigated`, `newTabs`, `downloads`, `dialog`, `tabClosed`), and actions, navigation tools, `browser_wait` and `browser_dialog` accept `snapshot: true` (with `snapshotMode: "interactive" | "viewport" | "full" | "diff"`), so an agent needs no extra round trip after each step. An action that a JavaScript dialog interrupts returns at once with `pending: true`; answer the dialog with `browser_dialog`.
 
 See [MCP](docs/mcp.md), [MCP over HTTP](docs/mcp-http.md) and [MCP over socket](docs/mcp-socket.md).
 
@@ -208,10 +208,11 @@ See [MCP](docs/mcp.md), [MCP over HTTP](docs/mcp-http.md) and [MCP over socket](
 
 What the defaults do:
 
+- `Browser.launch()` defaults to `transport: 'pipe'` (no open local TCP debugging port unless `detached: true` or `transport: 'websocket'` is requested).
 - No automatic `Runtime`, `Console` or `Debugger` domain, no bindings and no init scripts in the main world.
 - Chromium's `AutomationControlled` feature is disabled, so `navigator.webdriver` is natively `false`. No getter is patched.
-- Headless mode keeps the native user agent. `maskHeadless: true` removes HeadlessChrome from the page's UA and UA-CH and from dedicated workers; shared and service workers and their requests can keep native values. See the [browser comparison benchmark](docs/differential-audit.md).
-- Input brings a tab to the front only when it is not already there, and a held mouse button reports a pressure of 0.5, as a real mouse does. Human mode also sends keyDown/keyUp pairs that match the US layout and starts the pointer at a random point instead of (0, 0).
+- Headless mode keeps the native user agent. `maskHeadless: true` removes HeadlessChrome from the page's UA and UA-CH and synchronizes overrides to Dedicated, Shared and Service Workers. See the [browser comparison benchmark](docs/differential-audit.md).
+- Input brings a tab to the front only when it is not already there, and a held mouse button reports a pressure of 0.5, as a real mouse does. Human mode also defaults `pointerGrid` to `'auto'` (matching physical device pixels), sends keyDown/keyUp pairs matching the US layout (with `unmodifiedText` on shifted characters), starts the pointer near a natural viewport edge instead of (0, 0), and uses curved trajectories for drags and full click sequences for multi-clicks.
 
 Fonts, WebGL, canvas, audio and hardware values come from the browser and host. CAPTCHA handling is left to the application. Environment overrides (timezone, locale, UA-CH, viewport, geolocation) are explicit opt-ins; see [environment](docs/environment.md). On Linux, `nativeEnvironment` sets the timezone and language of the launched process instead; see [native launch environment](docs/native-environment.md). The [browser behavior](docs/automation-audit.md) lists which signals remain observable.
 

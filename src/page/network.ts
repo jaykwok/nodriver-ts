@@ -73,7 +73,45 @@ export class Route {
 }
 export interface Response {
   event: Protocol.Network.ResponseReceivedEvent;
+  /** HTTP request method recorded from `Network.requestWillBeSent`, when observed. */
+  method?: string;
+  /** CDP session that observed the response (main page or OOPIF). */
+  session?: Session;
   body(): Promise<Buffer>;
+}
+export interface FailedRequest {
+  event: Protocol.Network.LoadingFailedEvent;
+  url?: string;
+  method?: string;
+  session: Session;
+}
+/** Derives a safe narrow CDP Fetch glob pattern when `re` is a plain anchored URL prefix. */
+function cdpPatternFromRegExp(re: RegExp): string | undefined {
+  if (re.flags.includes('i')) return undefined;
+  let src = re.source;
+  if (!src.startsWith('^')) return undefined;
+  src = src.slice(1);
+  const exactEnd = src.endsWith('$') && !src.endsWith('\\$');
+  if (exactEnd) src = src.slice(0, -1);
+  let out = '';
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]!;
+    if (ch === '\\') {
+      const next = src[++i];
+      if (!next || /[dDwWsSbBpP0-9kuxc]/.test(next)) return undefined;
+      if (next === '*' || next === '?') return undefined;
+      out += next;
+    } else if (ch === '.' && src[i + 1] === '*') {
+      out += '*';
+      i++;
+    } else if ('^$.+?()[]{}|*'.includes(ch)) {
+      return undefined;
+    } else {
+      out += ch;
+    }
+  }
+  if (!out) return undefined;
+  return exactEnd ? out : out.endsWith('*') ? out : `${out}*`;
 }
 /** An event hub that runs a hook whenever a listener subscribes. */
 class LazyHub<T> extends EventHub<T> {
@@ -101,6 +139,8 @@ export class Network {
     },
     (error) => this.tab.reportError(error),
   );
+  /** Emits `Network.loadingFailed` events once the Network domain is enabled (does not enable it). */
+  readonly failures: EventHub<FailedRequest> = new EventHub((error) => this.tab.reportError(error));
   private wanted = false;
   // Retain the in-flight setup too: every caller must wait until CDP has enabled the domain.
   private enabled = new Map<Session, Promise<void>>();
@@ -118,19 +158,44 @@ export class Network {
   async configure(session: Session): Promise<void> {
     if (session.closed || this.configured.has(session)) return;
     this.configured.add(session);
+    const pendingRequests = new Map<string, { url: string; method: string }>();
     session.disconnected.on(() => {
       this.configured.delete(session);
       this.enabled.delete(session);
+      pendingRequests.clear();
       for (const key of this.authAttempts)
         if (key.startsWith(`${session.id}:`)) this.authAttempts.delete(key);
     });
+    session.on('Network.requestWillBeSent', (event) => {
+      pendingRequests.set(event.requestId, {
+        url: event.request.url,
+        method: event.request.method,
+      });
+      if (pendingRequests.size > 1000) pendingRequests.delete(pendingRequests.keys().next().value!);
+    });
+    session.on('Network.loadingFinished', (event) => {
+      pendingRequests.delete(event.requestId);
+    });
     session.on('Network.responseReceived', (event) => {
+      const req = pendingRequests.get(event.requestId);
       this.responses.emit({
         event,
+        method: req?.method,
+        session,
         body: async () => {
           const r = await session.send('Network.getResponseBody', { requestId: event.requestId });
           return Buffer.from(r.body, r.base64Encoded ? 'base64' : 'utf8');
         },
+      });
+    });
+    session.on('Network.loadingFailed', (event) => {
+      const req = pendingRequests.get(event.requestId);
+      pendingRequests.delete(event.requestId);
+      this.failures.emit({
+        event,
+        url: req?.url,
+        method: req?.method,
+        session,
       });
     });
     session.on('Fetch.requestPaused', async (event) => {
@@ -230,11 +295,21 @@ export class Network {
     });
     return setup;
   }
+  private fetchPatterns(): Protocol.Fetch.RequestPattern[] {
+    if (this.credentials || !this.routes.length) return [{ urlPattern: '*' }];
+    const patterns: string[] = [];
+    for (const r of this.routes) {
+      const glob = cdpPatternFromRegExp(r.pattern);
+      if (!glob) return [{ urlPattern: '*' }];
+      if (!patterns.includes(glob)) patterns.push(glob);
+    }
+    return patterns.map((urlPattern) => ({ urlPattern }));
+  }
   /** Reads the state at send time, so concurrent changes settle on the latest one. */
   private updateFetch(session: Session): Promise<unknown> {
     return this.routes.length || this.credentials
       ? session.send('Fetch.enable', {
-          patterns: [{ urlPattern: '*' }],
+          patterns: this.fetchPatterns(),
           handleAuthRequests: !!this.credentials,
         })
       : session.send('Fetch.disable');
@@ -285,8 +360,12 @@ export class Network {
     return {
       installed: this.applyFetch(take),
       remove: async () => {
+        const before = JSON.stringify(this.fetchPatterns());
         take();
-        if (!this.routes.length && !this.credentials)
+        if (
+          (!this.routes.length && !this.credentials) ||
+          JSON.stringify(this.fetchPatterns()) !== before
+        )
           await this.eachSession((s) => this.updateFetch(s));
       },
     };
@@ -338,6 +417,7 @@ export class Network {
   }
   dispose(): void {
     this.responses.clear();
+    this.failures.clear();
     this.configured.clear();
     this.enabled.clear();
     this.authAttempts.clear();

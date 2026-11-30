@@ -129,7 +129,8 @@ function httpService(options: BrowserMcpHttpOptions): {
       leaseId: id,
       handoffOrigin: () => endpoints.get(id)?.origin,
     };
-    const factory = () => createBrowserMcpServer({}, binding);
+    const modernBinding = { ...binding, skipResourceBroadcast: true };
+    const factory = () => createBrowserMcpServer({}, modernBinding);
     const modern = createMcpHandler(factory, {
       legacy: 'reject',
       responseMode: options.responseMode ?? 'auto',

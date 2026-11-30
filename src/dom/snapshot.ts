@@ -171,7 +171,13 @@ export class DOMSnapshotNodeView {
 
   /** Index into `snapshot.documents` for iframe/frame owners with an in-snapshot document. */
   get childDocumentIndex(): number | undefined {
-    return this.document.contentDocumentIndexOf(this.nodeIndex);
+    const idx = this.document.contentDocumentIndexOf(this.nodeIndex);
+    return idx !== undefined &&
+      idx >= 0 &&
+      idx < this.document.snapshot.documents.length &&
+      idx !== this.documentIndex
+      ? idx
+      : undefined;
   }
 
   get childDocument(): DOMSnapshotDocumentView | undefined {
@@ -416,6 +422,19 @@ export class DOMSnapshotDocumentView {
     return this.raw.contentHeight;
   }
 
+  /**
+   * Host element (`<iframe>` / `<frame>`) in the parent document that owns this child document via
+   * `contentDocumentIndex`, or `undefined` for the root document (O(1) lazy reverse lookup).
+   */
+  get ownerNode(): DOMSnapshotNodeView | undefined {
+    return this.snapshot.ownerNodeOf(this.index);
+  }
+
+  /** Parent document containing `ownerNode`, or `undefined` for the root document. */
+  get parentDocument(): DOMSnapshotDocumentView | undefined {
+    return this.ownerNode?.document;
+  }
+
   node(nodeIndex: number): DOMSnapshotNodeView | undefined {
     if (!Number.isInteger(nodeIndex) || nodeIndex < 0 || nodeIndex >= this.nodeCount)
       return undefined;
@@ -544,6 +563,7 @@ export class DOMSnapshotView {
     Protocol.DOM.BackendNodeId,
     { doc: DOMSnapshotDocumentView; nodeIndex: number }
   >;
+  private ownerNodeMap?: Map<number, { doc: DOMSnapshotDocumentView; nodeIndex: number }>;
 
   /** @internal */
   constructor(
@@ -631,6 +651,34 @@ export class DOMSnapshotView {
       }
     }
     const hit = this.backendDocMap.get(backendNodeId);
+    return hit ? hit.doc.node(hit.nodeIndex) : undefined;
+  }
+
+  /** @internal */
+  ownerNodeOf(documentIndex: number): DOMSnapshotNodeView | undefined {
+    if (!this.ownerNodeMap) {
+      this.ownerNodeMap = new Map();
+      for (const doc of this.documents) {
+        const content = doc.raw.nodes.contentDocumentIndex;
+        if (!content) continue;
+        const len = Math.min(content.index.length, content.value.length);
+        for (let i = 0; i < len; i++) {
+          const nodeIndex = content.index[i]!;
+          const childDocIndex = content.value[i]!;
+          if (
+            childDocIndex > 0 &&
+            childDocIndex < this.documents.length &&
+            childDocIndex !== doc.index &&
+            nodeIndex >= 0 &&
+            nodeIndex < doc.nodeCount &&
+            !this.ownerNodeMap.has(childDocIndex)
+          ) {
+            this.ownerNodeMap.set(childDocIndex, { doc, nodeIndex });
+          }
+        }
+      }
+    }
+    const hit = this.ownerNodeMap.get(documentIndex);
     return hit ? hit.doc.node(hit.nodeIndex) : undefined;
   }
 }

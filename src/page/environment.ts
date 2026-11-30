@@ -35,6 +35,7 @@ export interface EnvironmentReport {
   differences: Array<{ field: keyof NavigatorSnapshot; document: unknown; worker: unknown }>;
 }
 export interface InspectEnvironmentOptions extends WaitOptions {
+  /** Execution world; `'isolated'` by default so page JS overrides cannot tamper with sampling. */
   world?: World;
   /** Creates and terminates an ephemeral Blob dedicated Worker. Off by default. */
   worker?: boolean;

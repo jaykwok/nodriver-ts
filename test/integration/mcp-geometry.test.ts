@@ -94,7 +94,22 @@ test('MCP snapshot boxes match the page layout across scrolled, same-process and
     );
     const image = decodePng(Buffer.from((marked.content[0] as any).data, 'base64'));
     const dpr = await evaluate(undefined, 'return devicePixelRatio');
-    expect(image.width).toBe(Math.round(visible.viewport.width * dpr));
+    expect(image.width).toBe(Math.min(1280, Math.round(visible.viewport.width * dpr)));
+    const legendText = (marked.content[1] as { text: string }).text;
+    expect(legendText).toContain(`Tab ${tabId} marks (`);
+    expect(legendText).toContain('button "Click"');
+
+    const withFrames = await tool('browser_screenshot', {
+      tabId,
+      marks: 'interactive',
+      includeFrames: true,
+    });
+    expect(withFrames.isError).toBeFalsy();
+    const frameLegend = (withFrames.structuredContent as any).legend as Array<{
+      frameId?: string;
+      name: string;
+    }>;
+    expect(frameLegend.some((entry) => entry.frameId && entry.frameId !== 'f1')).toBe(true);
   } finally {
     await client.close().catch(() => {});
     await server.close().catch(() => {});

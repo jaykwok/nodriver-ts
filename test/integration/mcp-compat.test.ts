@@ -229,7 +229,7 @@ test('compatible stdio still serves modern request envelopes', async () => {
         stderr: 'pipe',
       }),
     );
-    assert.equal((await client.listTools()).tools.length, 26);
+    assert.equal((await client.listTools()).tools.length, 28);
     assert.equal((await call(client, 'browser_tabs')).connected, false);
   } finally {
     await client.close();
@@ -298,7 +298,7 @@ test('HTTP compatibility sessions: principal/lease isolation, capacity, DELETE a
         );
       }
     }
-    assert.equal((await client.listTools()).tools.length, 26);
+    assert.equal((await client.listTools()).tools.length, 28);
     assert.equal(
       (
         await fetch(service.url + '/mcp/compat', {

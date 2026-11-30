@@ -3,7 +3,7 @@ import type { Session } from '../protocol/connection.ts';
 import { EvaluationError } from '../errors.ts';
 
 /** @internal Default short timeout for fire-and-forget CDP object/group releases. */
-export const RELEASE_TIMEOUT = 1000;
+const RELEASE_TIMEOUT = 1000;
 
 /** @internal Encodes a primitive or special number/bigint value as a CDP `Runtime.CallArgument`. */
 export function encodeCallArgument(value: unknown): Protocol.Runtime.CallArgument {

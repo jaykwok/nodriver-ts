@@ -59,7 +59,7 @@ await tab.screenshot({ path: 'page.png', fullPage: true });
 - **上下文与代理。** `browser.newContext({ proxy })` 隔离 Cookie 和存储，并支持带认证的 HTTP(S) 与 SOCKS 上游代理。
 - **网络。** `tab.network.route()` 拦截并替换请求，`authenticate()` 应答认证质询，`responses` 订阅响应。`Network.enable` 只在订阅响应、调用 `enable()` 或设置请求头、缓存或离线模式时发送。
 - **human 输入。** `Browser.launch({ inputPolicy: { mode: 'human' } })` 作用于所有标签页和弹出页，`tab.setInputPolicy()` 只修改单个标签页。它启用可复现的指针轨迹、US 布局字符的按键事件和滚轮滚动；其他文本（如中日韩文字或 emoji）通过 `insertText` 输入。`fill()` 一次性插入替换整个值，`type(text, { replace: true })` 则逐键输入覆盖原值。见[输入](docs/zh-CN/input.md)。
-- **现有浏览器。** `Browser.connect({ endpoint })` 附加所有标签页；传入 `attach: 'created'` 时只附加本客户端打开的标签页及其弹出页。此时 `close()` 只断开连接。远程调试端点拥有浏览器的完全控制权，请限制对它的访问。
+- **现有浏览器。** `Browser.launch()` 默认使用 `transport: 'pipe'`（不监听 TCP 端口；`detached: true` 默认使用 `'websocket'`）。`Browser.connect({ endpoint })` 附加所有标签页；传入 `attach: 'created'` 时只附加本客户端打开的标签页及其弹出页。此时 `close()` 只断开连接。远程调试端点拥有浏览器的完全控制权，请限制对它的访问。
 - **交接。** 以 `detached: true` 和 WebSocket 启动时，Chrome 可以比当前进程活得更久：`browser.release()` 返回之后可重新连接的端点。加上 `supervised: true`，宿主在 release 前退出时由辅助进程结束 Chrome。见[浏览器交接](docs/zh-CN/browser-handoff.md)和[监管启动](docs/zh-CN/lifecycle-ownership-design.md)。
 - **原始 session。** `attach: 'none'` 只发现 target，不创建标签页；`attachSession()` 返回生命周期明确的独立 session。见 [原始 session](docs/zh-CN/raw-sessions.md)。
 - **诊断。** `trace`（或 `NODRIVER_TRACE=1`）记录每条命令的方法、session、耗时和错误码，从不记录参数或结果。`browser.drain()` 等待晚到的响应，启动失败会报告所处阶段和进程状态。见[启动诊断](docs/zh-CN/startup-diagnostics.md)。
@@ -186,21 +186,21 @@ nodriver-mcp --mcp-transport http --port 3100
 
 - `--headless`、`--virtual-display`、`--user-data-dir`、`--endpoint http://127.0.0.1:9222`、`--proxy URL`
 - `--lang`、`--window-size 1280x800`、`--user-agent`
-- `--input-policy human`、`--read-only`、`--disable-tool NAME`
+- `--input-policy human`、`--toolset core|full`、`--read-only`、`--disable-tool NAME`
 - `--upload-dir`、`--download-dir`、`--state-dir`：各自启用对应的文件工具，并限定在该目录内
 - `--state-key-env NAME`：用该环境变量中的口令加密 `--state-dir` 中的文件
 - `--remote-handoff`（仅限 HTTP）：让用户通过私密的查看链接操作标签页，见[远程人工接管](docs/zh-CN/mcp-http.md#远程人工接管)
 
-默认的 26 个工具：
+默认的 28 个工具（使用 `--toolset core` 可精简为 26 个核心工具，省略 `browser_environment` 与 `browser_input_policy`）：
 
 - **标签页与导航：** `browser_tabs`、`browser_open`、`browser_navigate`、`browser_history`、`browser_close_tab`、`browser_close`
-- **观察：** `browser_snapshot`、`browser_find`（CSS、XPath 或文本）、`browser_wait`、`browser_screenshot`、`browser_network`
-- **动作：** `browser_click`、`browser_click_at`、`browser_hover`、`browser_drag`、`browser_fill`、`browser_type`、`browser_press_key`、`browser_select`、`browser_check`、`browser_scroll`、`browser_dialog`
-- **其他：** `browser_evaluate`、`browser_input_policy`、`browser_environment`、`browser_handoff`（请用户在浏览器窗口中或通过远程查看链接手动完成某一步）
+- **观察：** `browser_snapshot`（支持增量 `diff: true` 与截断 `landmarks` 摘要）、`browser_find`（单 frame 或全部 frame 的 CSS、XPath、文本或 ARIA 角色/名称查询）、`browser_wait`（选择器/引用状态、可见文本、URL 或加载状态）、`browser_screenshot`（视口与 `marks` 均支持 HiDPI `maxWidth` 限幅，以及 iframe 裁剪标注）、`browser_network`（响应、失败请求、过滤与宿主 opt-in `body`）、`browser_console`（默认仅 `Log.enable`，宿主 opt-in JS `console.*`）
+- **动作：** `browser_click`、`browser_click_at`、`browser_hover`、`browser_drag`、`browser_fill`、`browser_type`、`browser_press_key`、`browser_select`、`browser_check`、`browser_scroll`、`browser_batch`（单次往返顺序执行最多 20 步 UI 操作）、`browser_dialog`
+- **其他：** `browser_evaluate`（页面、frame 或指定 `ref`）、`browser_input_policy`、`browser_environment`、`browser_handoff`（请用户在浏览器窗口中或通过远程查看链接手动完成某一步）
 
-`browser_upload`、`browser_downloads` 和 `browser_storage_state` 只在设置对应目录参数时出现，`browser_handoff_wait` 只在开启 `--remote-handoff` 时出现。
+`browser_upload`、`browser_downloads` 和 `browser_storage_state` 只在设置对应目录参数时出现，`browser_handoff_wait` 只在开启 `--remote-handoff` 时出现（全部可选工具开启后共 32 个）。
 
-除 `browser_scroll` 和 `browser_dialog` 外，动作工具接受 `waitFor: "auto" | "load" | "none"` 和 `snapshot: true`，并返回发生了什么（`navigated`、`newTabs`、`dialog`、`tabClosed`），agent 不必在每一步后再多查询一次。被 JavaScript 对话框打断的动作立即返回 `pending: true`；用 `browser_dialog` 应答该对话框。
+标签页、frame 和元素使用紧凑的会话级短 ID（`t1`、`f1`、`e12`；输入时也兼容原始 CDP target/frame ID）。动作工具（包括 `browser_scroll`、`browser_batch` 和 `browser_upload`）接受 `waitFor: "auto" | "load" | "settle" | "none"` 并返回发生了什么（`navigated`、`newTabs`、`downloads`、`dialog`、`tabClosed`），动作、导航、`browser_wait` 和 `browser_dialog` 均支持 `snapshot: true`（配合 `snapshotMode: "interactive" | "viewport" | "full" | "diff"`），agent 不必在每一步后再多查询一次。被 JavaScript 对话框打断的动作立即返回 `pending: true`；用 `browser_dialog` 应答该对话框。
 
 见 [MCP](docs/zh-CN/mcp.md)、[HTTP 接入](docs/zh-CN/mcp-http.md)和 [socket 接入](docs/zh-CN/mcp-socket.md)。
 
@@ -208,10 +208,11 @@ nodriver-mcp --mcp-transport http --port 3100
 
 默认行为：
 
+- `Browser.launch()` 默认使用 `transport: 'pipe'`（不监听本机 TCP 调试端口，除非显式开启 `detached: true` 或 `transport: 'websocket'`）。
 - 不自动启用 `Runtime`、`Console` 或 `Debugger` 域，不使用 binding，也不在主世界中注入初始化脚本。
 - 关闭 Chromium 的 `AutomationControlled` 特性，因此 `navigator.webdriver` 原生为 `false`，不修补任何 getter。
-- 无界面模式保留原生 UA。`maskHeadless: true` 会去掉页面 UA、UA-CH 和 Dedicated Worker 中的 HeadlessChrome；Shared Worker、Service Worker 及其请求可能保留原生值。见[浏览器对照基准](docs/zh-CN/differential-audit.md)。
-- 输入只在标签页不在最前面时才将其置前；按住鼠标键时报告 0.5 的压力，与真实鼠标一致。human 模式还会发送符合 US 布局的成对 keyDown/keyUp，指针从随机位置而不是 (0, 0) 开始。
+- 无界面模式保留原生 UA。`maskHeadless: true` 会去掉页面 UA 和 UA-CH 中的 HeadlessChrome，并将覆盖同步到 Dedicated、Shared 与 Service Worker。见[浏览器对照基准](docs/zh-CN/differential-audit.md)。
+- 输入只在标签页不在最前面时才将其置前；按住鼠标键时报告 0.5 的压力，与真实鼠标一致。human 模式还默认开启 `pointerGrid: 'auto'`（自动按物理设备像素量化坐标），发送符合 US 布局的成对 keyDown/keyUp（上档字符附带 `unmodifiedText`），指针从自然视口边缘而不是 (0, 0) 入场，并在拖拽时采用曲线轨迹、连击时发送完整点击序列。
 
 字体、WebGL、canvas、音频和硬件值来自浏览器与宿主环境，验证码交互由应用自行处理。环境覆盖（时区、locale、UA-CH、视口、地理位置）需要显式启用；见[环境](docs/zh-CN/environment.md)。在 Linux 上，`nativeEnvironment` 改为设置所启动进程的时区和语言；见[原生启动环境](docs/zh-CN/native-environment.md)。[浏览器行为](docs/zh-CN/automation-audit.md)列出了仍可观测的信号。
 

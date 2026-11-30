@@ -18,7 +18,25 @@ export function isElementEnabled(el: HTMLElement): boolean {
 }
 
 export function isInComposedTree(target: Node | null, ancestor: Node): boolean {
-  for (let n: Node | null = target; n; n = n.parentNode ?? (n as ShadowRoot).host)
-    if (n === ancestor) return true;
+  const composedParent = (node: Node): Node | null => {
+    const slot = (node as Element | Text).assignedSlot;
+    if (slot) return slot;
+    const parent = node.parentNode;
+    if (parent) {
+      if (parent.nodeType === 1) {
+        const el = parent as Element;
+        if (el.shadowRoot) return null;
+        if (
+          el.tagName === 'SLOT' &&
+          typeof (el as HTMLSlotElement).assignedNodes === 'function' &&
+          (el as HTMLSlotElement).assignedNodes().length > 0
+        )
+          return null;
+      }
+      return parent;
+    }
+    return (node as ShadowRoot).host ?? null;
+  };
+  for (let n: Node | null = target; n; n = composedParent(n)) if (n === ancestor) return true;
   return false;
 }

@@ -1,5 +1,5 @@
 import { Server } from 'proxy-chain';
-export const PROXY_PROTOCOLS = [
+const PROXY_PROTOCOLS = [
   'http:',
   'https:',
   'socks:',

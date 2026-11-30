@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { removeTree } from '../../src/utils.ts';
 import { after, before, describe, test } from 'node:test';
 import { expect } from '../fixtures/expect.ts';
-import { mkdtemp, readFile, rm, writeFile, access } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -23,6 +23,7 @@ const errors: unknown[] = [];
 before(async () => {
   browser = await Browser.launch({
     headless: process.env.NODRIVER_HEADFUL !== '1',
+    transport: 'websocket',
     timeout: 15_000,
     args: ['--site-per-process'],
     onError: (e) => errors.push(e),

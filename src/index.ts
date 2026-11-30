@@ -68,10 +68,15 @@ export {
   createIsolatedWorld,
   createIsolatedWorldPool,
   createObjectGroup,
+  discoverClosedShadowRoots,
   evaluateIsolated,
   evaluateAcrossFrames,
   invalidateIsolatedWorlds,
+  withClosedShadowRoots,
+  withClosedShadowRootsAcrossFrames,
 } from './page/isolated-world.ts';
+export { waitForFrame } from './page/wait-for-frame.ts';
+export type { WaitForFrameOptions, WaitForFrameResult } from './page/wait-for-frame.ts';
 export type {
   IsolatedWorldScope,
   IsolatedWorldVerification,
@@ -89,10 +94,17 @@ export type {
   EvaluateAcrossFramesOptions,
   EvaluateIsolatedOptions,
   InvalidateIsolatedWorldsFilter,
+  DiscoverClosedShadowRootsOptions,
+  WithClosedShadowRootsOptions,
+  WithClosedShadowRootsAllOptions,
+  WithClosedShadowRootsAcrossFramesOptions,
+  ClosedShadowRootEntry,
+  ClosedShadowDiscovery,
+  BrowserClosedShadowLookup,
 } from './page/isolated-world.ts';
 export type { NavigationOptions } from './page/navigation.ts';
 export { Network, Route } from './page/network.ts';
-export type { Response } from './page/network.ts';
+export type { Response, FailedRequest } from './page/network.ts';
 export {
   Element,
   type SetCheckedResult,
@@ -120,6 +132,17 @@ export type {
   NodeEventListenerTarget,
   GetNodeEventListenersOptions,
 } from './dom/listeners.ts';
+export { hitTestPoint, inspectScrollContext } from './dom/hit-test.ts';
+export type {
+  OpaqueFrameHostTag,
+  ViewportRect,
+  ScrollContainerInfo,
+  ScrollContextInfo,
+  InspectScrollContextTarget,
+  InspectScrollContextOptions,
+  HitTestPointOptions,
+  HitTestResult,
+} from './dom/hit-test.ts';
 export type { Selector, QueryOptions } from './dom/query.ts';
 export {
   Mouse,
@@ -135,6 +158,8 @@ export type {
   CharacterKey,
   KeyboardSegmentContext,
   KeyboardTypeOptions,
+  MouseWheelNotchContext,
+  MouseWheelOptions,
 } from './input/input.ts';
 export { InputActionError, InputBlockedError } from './input/behavior.ts';
 export type {
@@ -160,6 +185,12 @@ export type {
   PresentationReport,
 } from './page/presentation.ts';
 export { Connection, Session, TargetSession, SessionEndedError } from './protocol/connection.ts';
+export {
+  READ_ONLY_BLOCKED_COMMANDS,
+  createCommandGuard,
+  composeBeforeSend,
+} from './protocol/guard.ts';
+export type { CommandGuardOptions } from './protocol/guard.ts';
 export type {
   Command,
   Event,

@@ -2,12 +2,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-export interface FetchServerOptions {
+interface FetchServerOptions {
   hostname: string;
   port: number;
   fetch: (request: Request, port: number) => Promise<Response> | Response;
 }
-export interface FetchServer {
+interface FetchServer {
   readonly port: number;
   close(): Promise<void>;
 }
@@ -52,14 +52,25 @@ export async function serveFetch(options: FetchServerOptions): Promise<FetchServ
     for (const [name, value] of Object.entries(req.headers))
       if (value !== undefined)
         for (const item of Array.isArray(value) ? value : [value]) headers.append(name, item);
-    const request = new Request(`http://${host}${req.url ?? '/'}`, {
-      method,
-      headers,
-      signal: controller.signal,
-      ...(method === 'GET' || method === 'HEAD'
-        ? {}
-        : { body: Readable.toWeb(req) as unknown as ReadableStream<Uint8Array>, duplex: 'half' }),
-    } as RequestInit);
+    let request: Request;
+    try {
+      request = new Request(`http://${host}${req.url ?? '/'}`, {
+        method,
+        headers,
+        signal: controller.signal,
+        ...(method === 'GET' || method === 'HEAD'
+          ? {}
+          : { body: Readable.toWeb(req) as unknown as ReadableStream<Uint8Array>, duplex: 'half' }),
+      } as RequestInit);
+    } catch (cause) {
+      if (cause instanceof TypeError) {
+        res
+          .writeHead(400, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ error: 'Invalid request URL or Host header' }));
+        return;
+      }
+      throw cause;
+    }
     const response = await options.fetch(request, port);
     // Disconnect may precede the response (and any response-body abort listener).
     if (controller.signal.aborted || res.destroyed) {

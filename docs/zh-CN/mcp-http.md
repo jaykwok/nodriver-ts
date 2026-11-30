@@ -72,7 +72,7 @@ await client.close();
 
 现代客户端必须发送协议版本、方法、名称等标准请求头。tabId 声明 `x-mcp-header: Tab-Id`，对应 `Mcp-Param-Tab-Id`；官方 SDK 负责解码并检查请求头与请求体一致，服务仍会校验标签页和引用是否属于该租约。请求头与逐请求 `_meta` 中的版本必须一致且为 2026-07-28。
 
-服务校验精确的 Host 与端口，以及 Origin。允许缺省 Origin（本机非浏览器客户端）；存在时默认必须等于服务自身的源。嵌入时可用 `allowedOrigins` 放宽，但不会因此免除认证。服务不提供通用 CORS 或 OAuth。Host 或 Origin 被拒绝时返回 403，缺少令牌或令牌错误返回 401，POST 不带 `Content-Type: application/json` 返回 415，请求体超限返回 413；所有 HTTP 错误响应均为 JSON `{ error }`。
+服务校验精确的 Host 与端口，以及 Origin。允许缺省 Origin（本机非浏览器客户端）；存在时默认必须等于服务自身的源。嵌入时可用 `allowedOrigins` 放宽，但不会因此免除认证。服务不提供通用 CORS 或 OAuth。Host 或请求 URL 格式畸形时返回 400，Host 或 Origin 被拒绝时返回 403，缺少令牌或令牌错误返回 401，POST 不带 `Content-Type: application/json` 返回 415，请求体超限返回 413；所有 HTTP 错误响应均为 JSON `{ error }`。
 
 ## 嵌入与所有权
 
@@ -129,7 +129,7 @@ SSE 断流会取消对应请求，但不释放租约，也不影响其他请求�
 
 ## 资源、进度与人工接管
 
-两个标准资源只包含当前租约的信息。`browser://state` 包含标签页、frame、对话框、所属上下文、队列与引用数。`browser://events` 保留最近 64 条有序状态事件（导航、标签页、对话框、下载、被对话框挂起的动作的结果等），不是完整的 DOM 或网络事件总线。在 `/mcp` 上，订阅通过 `subscriptions/listen` 的 resourceSubscriptions 选择 URI，不支持旧的 `resources/subscribe` 和 GET SSE。每个租约有独立的通知总线，状态变化合并后再通知。断开后读取最新资源即可，已淘汰的事件不会补发。
+两个标准静态资源只包含当前租约的信息：`browser://state` 包含标签页、frame、对话框、所属上下文、队列与引用数，`browser://events` 保留最近 64 条有序状态事件（导航、标签页、对话框、下载、被对话框挂起的动作的结果等），不是完整的 DOM 或网络事件总线。另外提供三个参数化 `ResourceTemplate`（`browser://tabs/{tabId}/snapshot`、`browser://tabs/{tabId}/network`、`browser://tabs/{tabId}/console`）用于按需读取单标签页状态，同时保持 `resources/list` 仅含两个静态项。在 `/mcp` 上，订阅通过 `subscriptions/listen` 的 resourceSubscriptions 选择 URI，不支持旧的 `resources/subscribe` 和 GET SSE。每个租约有独立的通知总线，状态变化合并后再通知。断开后读取最新资源即可，已淘汰的事件不会补发。
 
 请求携带 progressToken 时，工具依次报告 Queued、Running、Completed 三个阶段。auto 模式在需要通知时升级为 SSE，强制 JSON 模式按 SDK 语义省略中间通知。进度记录当前阶段，不包含完成百分比或时延。
 
@@ -145,7 +145,7 @@ SSE 断流会取消对应请求，但不释放租约，也不影响其他请求�
 
 `resumeCondition` 满足、用户点击完成、取消、标签页关闭或过期，任一发生即结束接管。`resumeCondition` 为 `{ url?, selector?, timeout }`：`url` 是主 frame 的完整 URL，`*` 匹配任意字符；`selector` 在隔离世界中查询（穿透 open shadow root）；同时给出时两者都要满足。`reason` 的取值为 `condition`、`completed`、`cancelled`、`expired`、`tab-closed` 或 `released`。除非宿主设置 `maxDuration`，接管最长 15 分钟。
 
-接管期间，该租约的其他工具立即以 `HandoffActiveError` 失败，不会排队，`browser_tabs` 和 `browser_handoff_wait` 除外。`browser_handoff_wait` 报告 `ended` 后，这些工具即可再次运行。闲置清理不会回收该租约。结束后请重新读取快照，原有 ref 可能已失效。
+接管期间，该租约的其他工具立即以 `HandoffActiveError`（携带当前活跃的 `handoffId`）失败，不会排队，`browser_tabs` 和 `browser_handoff_wait` 除外。`browser_handoff_wait` 报告 `ended` 后，这些工具即可再次运行。闲置清理不会回收该租约。结束后请重新读取快照，原有 ref 可能已失效。读取标签页快照、网络和控制台资源也需要等待接管结束。
 
 服务只监听本机回环地址，并保留 Host 和 Origin 校验；需要从其他机器访问时，请自行建立隧道，例如 `ssh -L 3100:127.0.0.1:3100 host`，并保持本地端口相同。链接包含 256 位令牌，只能使用一次，5 分钟后过期（`tokenTtl`），并绑定认证主体、租约和标签页；链接在此期间未被打开时，接管以 `expired` 结束。打开链接时，令牌被换成 `HttpOnly; SameSite=Strict`、路径限定在该次接管的 cookie，地址栏里不再保留令牌。页面发出的请求必须同源。页面的 CSP 为 `default-src 'self'` 并设置 `frame-ancestors 'none'`，没有内联脚本。未打开的链接落到谁手里谁就能使用，请按密钥对待。跨机器的传输加密由隧道提供，而不是本服务。
 

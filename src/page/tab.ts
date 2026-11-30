@@ -208,7 +208,8 @@ export class Tab {
     this.inputBehavior = new InputBehavior(
       (task) => this.browser.input.run(task),
       () => {
-        if (this.closed || this.crashed) throw new StaleElementError('Input tab closed/crashed');
+        if (this.closed || this.crashed)
+          throw new StaleElementError('Input tab closed/crashed', { reason: 'context-gone' });
       },
       () => {
         const frame = this.mainFrame,
@@ -486,8 +487,12 @@ export class Tab {
     const result = await frame.session.send('Page.getResourceContent', { frameId: frame.id, url });
     return Buffer.from(result.content, result.base64Encoded ? 'base64' : 'utf8');
   }
-  async handleDialog(accept: boolean, promptText?: string): Promise<void> {
-    await this.session.send('Page.handleJavaScriptDialog', { accept, promptText });
+  async handleDialog(
+    accept: boolean,
+    promptText?: string,
+    options: WaitOptions = {},
+  ): Promise<void> {
+    await this.session.sendWith('Page.handleJavaScriptDialog', options, { accept, promptText });
   }
   async stopLoading(): Promise<void> {
     await this.session.send('Page.stopLoading');
@@ -498,7 +503,7 @@ export class Tab {
     this.mainFrame.invalidate();
   }
   async screenshot(
-    options: {
+    options: WaitOptions & {
       path?: string;
       format?: 'png' | 'jpeg' | 'webp';
       quality?: number;
@@ -508,16 +513,21 @@ export class Tab {
       scale?: number;
     } = {},
   ): Promise<Buffer> {
+    const step = budget(options, 'Screenshot');
     let clip = options.clip;
     if (options.fullPage) {
-      const { cssContentSize } = await this.session.send('Page.getLayoutMetrics');
+      const metrics = await this.session.sendWith('Page.getLayoutMetrics', step());
+      this.mouse.noteLayoutMetrics(metrics);
+      const { cssContentSize } = metrics;
       clip = { x: 0, y: 0, width: cssContentSize.width, height: cssContentSize.height, scale: 1 };
     } else if (!clip && options.scale !== undefined) {
-      const { cssVisualViewport: v } = await this.session.send('Page.getLayoutMetrics');
+      const metrics = await this.session.sendWith('Page.getLayoutMetrics', step());
+      this.mouse.noteLayoutMetrics(metrics);
+      const { cssVisualViewport: v } = metrics;
       clip = { x: v.pageX, y: v.pageY, width: v.clientWidth, height: v.clientHeight, scale: 1 };
     }
     if (clip && options.scale !== undefined) clip = { ...clip, scale: options.scale };
-    const { data } = await this.session.send('Page.captureScreenshot', {
+    const { data } = await this.session.sendWith('Page.captureScreenshot', step(), {
       format: options.format ?? 'png',
       quality: options.quality,
       clip,
@@ -631,13 +641,35 @@ export class Tab {
       await session.sendWith('Emulation.setUserAgentOverride', step(), {
         userAgent: e.userAgent ?? '',
         ...(e.userAgent ? { userAgentMetadata: e.userAgentMetadata } : {}),
-        acceptLanguage: e.acceptLanguage ?? e.locale,
+        ...(e.acceptLanguage ? { acceptLanguage: e.acceptLanguage } : {}),
       });
     if (e.geolocation)
       await session.sendWith('Emulation.setGeolocationOverride', step(), {
         ...e.geolocation,
         accuracy: e.geolocation.accuracy ?? 1,
       });
+  }
+  /** @internal Applies Worker-compatible overrides to a paused Dedicated Worker before resume. */
+  async applyWorkerEnvironment(session: Session): Promise<void> {
+    const e = this.environment;
+    if (e.timezone) {
+      await session
+        .sendWith('Emulation.setTimezoneOverride', { timeout: 2000 }, { timezoneId: e.timezone })
+        .catch(() => {});
+    }
+    if (e.userAgent || e.acceptLanguage) {
+      await session
+        .sendWith(
+          'Emulation.setUserAgentOverride',
+          { timeout: 2000 },
+          {
+            userAgent: e.userAgent ?? '',
+            ...(e.userAgent ? { userAgentMetadata: e.userAgentMetadata } : {}),
+            ...(e.acceptLanguage ? { acceptLanguage: e.acceptLanguage } : {}),
+          },
+        )
+        .catch(() => {});
+    }
   }
   async addInitScript(
     source: string,

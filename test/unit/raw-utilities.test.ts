@@ -6,7 +6,6 @@ import type { Protocol } from 'devtools-protocol';
 import {
   DisconnectedError,
   EvaluationError,
-  IsolatedWorld,
   IsolatedWorldPool,
   ObjectGroupScope,
   ProtocolError,
@@ -404,7 +403,7 @@ test('2. IsolatedWorld.callOnNodes handles strict/guard/none, chunking, missing/
 
   const worldContexts = new Map<string, number>();
   let currentWorldGlobal: Record<string, unknown> = {};
-  const createWorldGlobal = (contextId: number) => {
+  const createWorldGlobal = (_contextId: number) => {
     const g: Record<string, unknown> = {
       Object,
       document: { __doc: true, frameId: targetId },

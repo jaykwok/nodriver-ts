@@ -52,7 +52,7 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
 let schemas: string | undefined;
 async function browserContract(client: Client, base: string) {
   const tools = (await client.listTools()).tools;
-  expect(tools).toHaveLength(26);
+  expect(tools).toHaveLength(28);
   expect(tools.find((t) => t.name === 'browser_evaluate')?.annotations?.readOnlyHint).toBe(false);
   const actual = JSON.stringify(tools);
   if (schemas) expect(actual).toBe(schemas);
@@ -233,7 +233,7 @@ async function byteBoundary(transport: Transport) {
   expect((await request('server/discover', { _meta: meta })).result.supportedVersions).toEqual([
     MCP_PROTOCOL_VERSION,
   ]);
-  expect((await request('tools/list', { _meta: meta })).result.tools).toHaveLength(26);
+  expect((await request('tools/list', { _meta: meta })).result.tools).toHaveLength(28);
   expect(
     (
       await request('tools/call', {

@@ -1,7 +1,7 @@
 import { removeTree } from '../../src/utils.ts';
 import { describe, test } from 'node:test';
 import { expect } from '../fixtures/expect.ts';
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';

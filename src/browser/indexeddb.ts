@@ -20,7 +20,7 @@ export interface IndexedDBDatabase {
   stores: IndexedDBStore[];
 }
 /** Remaining bytes of an export, shared by its origins. */
-export interface ByteBudget {
+interface ByteBudget {
   left: number;
 }
 

@@ -42,11 +42,16 @@ export interface InputPolicy {
    */
   wheelNotch?: number;
   /**
-   * Places pointer coordinates on the device pixel grid, as a physical mouse reports them: each
-   * coordinate becomes a multiple of 1 / scale CSS pixels, offset by phase. scale is the device
-   * pixels per CSS pixel, which is devicePixelRatio including page zoom. Omit for exact coordinates.
+   * Places pointer coordinates on the device pixel grid, as a physical mouse reports them:
+   * - `'auto'` (default in `mode: 'human'`): derives `scale` automatically from
+   *   `Page.getLayoutMetrics` (`layoutViewport.clientWidth / cssLayoutViewport.clientWidth`, which
+   *   includes `devicePixelRatio` and page zoom) with zero extra CDP round-trips.
+   * - `{ scale, phase? }`: snaps each coordinate to a multiple of `1 / scale` CSS pixels, offset
+   *   by `phase`.
+   * - `false`: disables grid quantization even in `human` mode.
+   * Omit in `instant` mode for exact coordinates, or omit in `human` mode for `'auto'`.
    */
-  pointerGrid?: { scale: number; phase?: { x: number; y: number } };
+  pointerGrid?: 'auto' | false | { scale: number; phase?: { x: number; y: number } };
   /**
    * What a human pointer path does with a sample whose planned time has passed because Chrome
    * answered the previous one late: "send" sends every sample, "skip" drops it once the next one is
@@ -412,6 +417,33 @@ export class InputBehavior {
   coordinator?: InputCoordinator;
   /** @internal Confirmed pointer state shared with this behavior's Mouse or InputScope. */
   pointer?: Readonly<{ x: number; y: number; placed: boolean }>;
+  /** @internal Device-pixels-per-CSS-pixel scale observed from Page.getLayoutMetrics. */
+  autoGridScale?: number;
+  /** @internal Records device-pixel scale from layout metrics when available. */
+  noteLayoutMetrics(metrics?: Protocol.Page.GetLayoutMetricsResponse): void {
+    const layoutWidth = metrics?.layoutViewport?.clientWidth;
+    const cssWidth = metrics?.cssLayoutViewport?.clientWidth;
+    if (
+      typeof layoutWidth === 'number' &&
+      typeof cssWidth === 'number' &&
+      layoutWidth > 0 &&
+      cssWidth > 0
+    ) {
+      const scale = layoutWidth / cssWidth;
+      if (Number.isFinite(scale) && scale >= 0.25 && scale <= 20) {
+        this.autoGridScale = scale;
+      }
+    }
+  }
+  /** @internal Effective pointer grid for coordinate quantization, if active. */
+  activePointerGrid(): { scale: number; phase?: { x: number; y: number } } | undefined {
+    const grid = this.policy.pointerGrid;
+    if (!grid) return undefined;
+    if (grid === 'auto') {
+      return this.autoGridScale !== undefined ? { scale: this.autoGridScale } : undefined;
+    }
+    return grid;
+  }
   constructor(
     run: <T>(task: () => Promise<T>) => Promise<T>,
     guard: () => void,
@@ -442,6 +474,9 @@ export class InputBehavior {
       ...cloneInputPolicy(given),
       seed: policy.seed === undefined ? this.policy.seed : policy.seed,
     };
+    if (given.pointerGrid === undefined && next.mode === 'human') {
+      next.pointerGrid = 'auto';
+    }
     if (!['instant', 'human'].includes(next.mode) || !Number.isSafeInteger(next.seed))
       throw new TypeError('Invalid input mode or seed');
     if (!['auto', 'keys', 'insertText'].includes(next.typing))
@@ -461,6 +496,8 @@ export class InputBehavior {
     const grid = next.pointerGrid;
     if (
       grid !== undefined &&
+      grid !== false &&
+      grid !== 'auto' &&
       (typeof grid !== 'object' ||
         grid === null ||
         !Number.isFinite(grid.scale) ||

@@ -41,6 +41,15 @@ import {
   releaseObjectGroup,
   releaseRemoteObjects as releaseObjects,
 } from './runtime.ts';
+import {
+  BUILD_CLOSED_SHADOW_LOOKUP_BODY,
+  collectShadowRootEntries,
+  normalizeDiscoveredShadowRoots,
+  type BrowserClosedShadowLookup,
+  type ClosedShadowDiscovery,
+  type ClosedShadowRootEntry,
+} from '../dom/closed-shadow.ts';
+export type { BrowserClosedShadowLookup, ClosedShadowDiscovery, ClosedShadowRootEntry };
 
 export type IsolatedWorldScope = 'session' | 'target';
 export type IsolatedWorldVerification = 'strict' | 'guard' | 'none';
@@ -176,6 +185,26 @@ export interface IsolatedCallOnNodesOptions extends IsolatedRunOptions {
    * instead of rejecting. Defaults to `true`.
    */
   skipMissingNodes?: boolean;
+  /**
+   * Discover closed shadow roots in this frame and inject a frozen read-only
+   * `BrowserClosedShadowLookup` as the third argument to `fn(el, arg, shadow)` with zero
+   * `globalThis` writes. Defaults to `false` (or `true` when `discovered` is supplied and
+   * `includeClosedShadow` is omitted).
+   */
+  includeClosedShadow?: boolean;
+  /**
+   * Optional pre-discovered `ClosedShadowDiscovery` (or entries) from
+   * `discoverClosedShadowRoots()` to reuse without issuing another `DOM.describeNode` scan.
+   * Ignored when `includeClosedShadow: false`.
+   */
+  discovered?: ClosedShadowDiscovery | readonly ClosedShadowRootEntry[];
+  /**
+   * Also include `mode: 'open'` shadow roots alongside `mode: 'closed'` when discovering closed
+   * shadow roots. Defaults to `false`.
+   */
+  includeOpen?: boolean;
+  /** Optional subtree root `backendNodeId` to scan when discovering closed shadow roots. */
+  rootBackendNodeId?: Protocol.DOM.BackendNodeId;
 }
 
 /** Rejects async / Promise-returning callbacks in `IsolatedWorld.callOnNodes()`. */
@@ -205,6 +234,52 @@ export interface EvaluateAcrossFramesOptions
   /** Maximum frames evaluated concurrently. Positive integer; defaults to all frames in parallel. */
   concurrency?: number;
 }
+
+export interface DiscoverClosedShadowRootsOptions extends IsolatedRunOptions {
+  /** Optional subtree root `backendNodeId` to scan instead of this frame's document element. */
+  rootBackendNodeId?: Protocol.DOM.BackendNodeId;
+  /** Also include `mode: 'open'` shadow roots alongside `mode: 'closed'` (never `'user-agent'`). Defaults to `false`. */
+  includeOpen?: boolean;
+}
+
+export interface WithClosedShadowRootsOptions extends DiscoverClosedShadowRootsOptions {
+  /** Forwarded to `Runtime.callFunctionOn`. Omitted when `undefined`. */
+  silent?: boolean;
+  /** Forwarded to `Runtime.callFunctionOn`. Omitted when `undefined`. */
+  throwOnSideEffect?: boolean;
+  /** Forwarded to `Runtime.callFunctionOn`. Omitted when `undefined`. */
+  userGesture?: boolean;
+  /**
+   * Optional pre-discovered `ClosedShadowDiscovery` (or entries) from
+   * `discoverClosedShadowRoots()` to reuse without issuing another `DOM.describeNode` roundtrip.
+   */
+  discovered?: ClosedShadowDiscovery | readonly ClosedShadowRootEntry[];
+  /**
+   * Optional `backendNodeId`s to resolve in the same isolated world and `ObjectGroupScope` as the
+   * closed shadow roots. Resolved DOM nodes are passed to `fn(shadow, arg, nodes)` as a frozen
+   * positional array (`null` for any missing or detached node).
+   */
+  nodeBackendIds?: readonly Protocol.DOM.BackendNodeId[];
+}
+
+export interface WithClosedShadowRootsAllOptions extends Omit<
+  WithClosedShadowRootsOptions,
+  'rootBackendNodeId' | 'discovered' | 'nodeBackendIds'
+> {
+  /** Maximum frames evaluated concurrently. Positive integer; defaults to all frames in parallel. */
+  concurrency?: number;
+  /** Optional per-frame pre-discovered shadow roots keyed by `frameId`. */
+  discoveredByFrame?:
+    | ReadonlyMap<string, ClosedShadowDiscovery | readonly ClosedShadowRootEntry[]>
+    | Readonly<Record<string, ClosedShadowDiscovery | readonly ClosedShadowRootEntry[]>>;
+  /** Optional per-frame `backendNodeId`s resolved into `nodes` for each matching `frameId`. */
+  nodeBackendIdsByFrame?:
+    | ReadonlyMap<string, readonly Protocol.DOM.BackendNodeId[]>
+    | Readonly<Record<string, readonly Protocol.DOM.BackendNodeId[]>>;
+}
+
+export interface WithClosedShadowRootsAcrossFramesOptions
+  extends IsolatedWorldPoolOptions, WithClosedShadowRootsAllOptions {}
 
 /**
  * Managed CDP `Runtime` object-group lease implementing `AsyncDisposable`.
@@ -1785,19 +1860,43 @@ export class IsolatedWorld {
 
   /**
    * Resolves a batch of `backendNodeId`s into this isolated world in chunks, invokes synchronous
-   * `fn(el, arg)` on every resolved node in one `Runtime.callFunctionOn` per chunk, and registers
-   * each chunk's `ObjectGroupScope` release on the connection without delaying caller deadlines.
-   * Never enables `DOM`, `Runtime`, or `Page`, never shadows page globals in `fn`'s lexical scope,
-   * and rejects `async` functions or Promise-returning callbacks with `TypeError`.
+   * `fn(el, arg, shadow)` on every resolved node in one `Runtime.callFunctionOn` per chunk, and
+   * registers each chunk's `ObjectGroupScope` release on the connection without delaying caller
+   * deadlines. Never enables `DOM`, `Runtime`, or `Page`, never shadows page globals in `fn`'s
+   * lexical scope, never writes to `globalThis`, and rejects `async` functions or Promise-returning
+   * callbacks with `TypeError`.
+   *
+   * When `includeClosedShadow: true` (or `discovered` is supplied without `includeClosedShadow:
+   * false`), discovers/resolves closed shadow roots once per attempt and injects a frozen read-only
+   * `BrowserClosedShadowLookup` as the third argument to `fn(el, arg, shadow)`.
    *
    * Respects `verification` (`'strict'` binds to `entry.objectId`, `'guard'` verifies the world
    * guard token before invoking `fn`, `'none'` executes directly). Rebuilds and retries once on
    * context loss only before any chunk's user callback has executed (unless `retryOnContextGone:
    * false`), so already-completed chunks are never replayed or mixed across documents.
    */
+  callOnNodes<T = unknown, A = unknown>(
+    backendNodeIds: readonly Protocol.DOM.BackendNodeId[],
+    fn: (element: Element, arg: A, shadow: BrowserClosedShadowLookup) => SyncNodeCallResult<T>,
+    arg: A | undefined,
+    options: IsolatedCallOnNodesOptions &
+      (
+        | { includeClosedShadow: true }
+        | {
+            includeClosedShadow?: true;
+            discovered: ClosedShadowDiscovery | readonly ClosedShadowRootEntry[];
+          }
+      ),
+  ): Promise<Array<NodeCallResult<T>>>;
+  callOnNodes<T = unknown, A = unknown>(
+    backendNodeIds: readonly Protocol.DOM.BackendNodeId[],
+    fn: (element: Element, arg: A, shadow?: BrowserClosedShadowLookup) => SyncNodeCallResult<T>,
+    arg?: A,
+    options?: IsolatedCallOnNodesOptions,
+  ): Promise<Array<NodeCallResult<T>>>;
   async callOnNodes<T = unknown, A = unknown>(
     backendNodeIds: readonly Protocol.DOM.BackendNodeId[],
-    fn: (element: Element, arg: A) => SyncNodeCallResult<T>,
+    fn: (element: Element, arg: A, shadow: never) => SyncNodeCallResult<T>,
     arg?: A,
     options: IsolatedCallOnNodesOptions = {},
   ): Promise<Array<NodeCallResult<T>>> {
@@ -1809,6 +1908,22 @@ export class IsolatedWorld {
       );
     for (const id of backendNodeIds) positiveInt(id, 'backendNodeId');
     const chunkSize = positiveInt(options.chunkSize ?? 128, 'chunkSize');
+    if (
+      options.includeClosedShadow !== undefined &&
+      typeof options.includeClosedShadow !== 'boolean'
+    )
+      throw new TypeError('includeClosedShadow must be a boolean');
+    if (options.includeOpen !== undefined && typeof options.includeOpen !== 'boolean')
+      throw new TypeError('includeOpen must be a boolean');
+    if (options.rootBackendNodeId !== undefined)
+      positiveInt(options.rootBackendNodeId, 'rootBackendNodeId');
+    if (options.discovered !== undefined) normalizeDiscoveredShadowRoots(options.discovered);
+    const useClosedShadow = options.includeClosedShadow ?? options.discovered !== undefined;
+    const prediscovered =
+      useClosedShadow && options.discovered !== undefined
+        ? normalizeDiscoveredShadowRoots(options.discovered, this.frameId)
+        : undefined;
+
     const step = budget(options, 'isolated world callOnNodes');
     if (this.session.closed) throw this.session.closedError();
     if (options.signal?.aborted) throw abortReason(options.signal);
@@ -1828,6 +1943,7 @@ export class IsolatedWorld {
     };
     const encodedArg = encodeCallArgument(arg);
     const fnSource = fn.toString();
+    const singleChunk = backendNodeIds.length <= chunkSize;
 
     for (let attempt = 0; ; attempt++) {
       const slot = this.activeSlot();
@@ -1835,6 +1951,8 @@ export class IsolatedWorld {
       // True once a chunk's `Runtime.callFunctionOn` has been sent and neither failed pre-call nor
       // confirmed zero callback invocations (e.g. all nodes in the chunk were detached).
       let callbackInvokedOrUncertain = false;
+      const outerShadowGroup =
+        useClosedShadow && !singleChunk ? new ObjectGroupScope(this.session) : undefined;
       try {
         const acquired = await this.acquire(
           slot,
@@ -1846,6 +1964,64 @@ export class IsolatedWorld {
         );
         entry = acquired;
         if (this.disposeEpoch !== epoch) throw this.disposedError();
+
+        const resolveShadowIdsInto = async (
+          shadowGroup: ObjectGroupScope,
+          entries: readonly ClosedShadowRootEntry[],
+        ): Promise<Protocol.Runtime.RemoteObjectId[]> => {
+          if (!entries.length) return [];
+          const shadowResolveWait: LedgerOptions = {
+            ...withSignal(step(), disposeSignal),
+            [ON_LATE_REPLY]: (reply) => {
+              const lateId = (reply as Protocol.DOM.ResolveNodeResponse | undefined)?.object
+                ?.objectId;
+              if (lateId && shadowGroup.released && !this.session.closed)
+                void releaseObjectGroup(this.session, shadowGroup.name);
+            },
+          };
+          const resolved = await Promise.all(
+            entries.map(async (item) => {
+              try {
+                const { object } = await this.session.sendWith(
+                  'DOM.resolveNode',
+                  shadowResolveWait,
+                  {
+                    backendNodeId: item.shadowRootBackendNodeId,
+                    executionContextId: acquired.contextId,
+                    objectGroup: shadowGroup.name,
+                  },
+                );
+                if (shadowGroup.releasing) {
+                  if (object.objectId && !this.session.closed)
+                    void releaseObjectGroup(this.session, shadowGroup.name);
+                  return undefined;
+                }
+                return object.objectId;
+              } catch (error) {
+                if (isNodeGone(error)) return undefined;
+                throw error;
+              }
+            }),
+          );
+          if (this.disposeEpoch !== epoch) throw this.disposedError();
+          return resolved.filter((id): id is Protocol.Runtime.RemoteObjectId => Boolean(id));
+        };
+
+        let sharedShadowObjectIds: Protocol.Runtime.RemoteObjectId[] = [];
+        if (outerShadowGroup) {
+          const shadowEntries =
+            prediscovered ??
+            (await this.scanClosedShadowEntries(
+              acquired,
+              outerShadowGroup,
+              step,
+              epoch,
+              disposeSignal,
+              options,
+            ));
+          if (this.disposeEpoch !== epoch) throw this.disposedError();
+          sharedShadowObjectIds = await resolveShadowIdsInto(outerShadowGroup, shadowEntries);
+        }
 
         const mismatch =
           acquired.kind === 'guard' ? `__nodriver_iso_mismatch_${randomUUID()}__` : undefined;
@@ -1859,7 +2035,9 @@ export class IsolatedWorld {
         // environment, while using no `eval` so V8 `throwOnSideEffect: true` works cleanly.
         // Attach a no-op rejection handler on native Promises before throwing `asyncSentinel` so a
         // rejected Promise returned by a sync callback never leaks an unhandledRejection in V8.
-        const functionDeclaration = `((__nd_fn)=>function(...__nd_a){${guardCheck}const __nd_arg=__nd_a[0],__nd_out=[];for(let __nd_i=1;__nd_i<__nd_a.length;__nd_i++){const __nd_el=__nd_a[__nd_i];if(!__nd_el${requireConnected ? '||!__nd_el.isConnected' : ''}){__nd_out.push({ok:false,stale:true});continue;}const __nd_v=__nd_fn(__nd_el,__nd_arg);if(__nd_v!==null&&(typeof __nd_v==="object"||typeof __nd_v==="function")&&typeof __nd_v.then==="function"){try{Promise.prototype.then.call(__nd_v,undefined,()=>{});}catch{}throw ${JSON.stringify(asyncSentinel)};}__nd_out.push({ok:true,value:__nd_v});}return __nd_out;})(${fnSource})`;
+        const functionDeclaration = useClosedShadow
+          ? `((__nd_fn)=>function(...__nd_a){${guardCheck}const __nd_arg=__nd_a[0],__nd_end=2+__nd_a[1],__nd_start=__nd_end;${BUILD_CLOSED_SHADOW_LOOKUP_BODY}const __nd_out=[];for(let __nd_i=2;__nd_i<__nd_end;__nd_i++){const __nd_el=__nd_a[__nd_i];if(!__nd_el${requireConnected ? '||!__nd_el.isConnected' : ''}){__nd_out.push({ok:false,stale:true});continue;}const __nd_v=__nd_fn(__nd_el,__nd_arg,__nd_lookup);if(__nd_v!==null&&(typeof __nd_v==="object"||typeof __nd_v==="function")&&typeof __nd_v.then==="function"){try{Promise.prototype.then.call(__nd_v,undefined,()=>{});}catch{}throw ${JSON.stringify(asyncSentinel)};}__nd_out.push({ok:true,value:__nd_v});}return __nd_out;})(${fnSource})`
+          : `((__nd_fn)=>function(...__nd_a){${guardCheck}const __nd_arg=__nd_a[0],__nd_out=[];for(let __nd_i=1;__nd_i<__nd_a.length;__nd_i++){const __nd_el=__nd_a[__nd_i];if(!__nd_el${requireConnected ? '||!__nd_el.isConnected' : ''}){__nd_out.push({ok:false,stale:true});continue;}const __nd_v=__nd_fn(__nd_el,__nd_arg);if(__nd_v!==null&&(typeof __nd_v==="object"||typeof __nd_v==="function")&&typeof __nd_v.then==="function"){try{Promise.prototype.then.call(__nd_v,undefined,()=>{});}catch{}throw ${JSON.stringify(asyncSentinel)};}__nd_out.push({ok:true,value:__nd_v});}return __nd_out;})(${fnSource})`;
 
         const results: Array<NodeCallResult<T>> = [];
         for (let offset = 0; offset < backendNodeIds.length; offset += chunkSize) {
@@ -1867,6 +2045,22 @@ export class IsolatedWorld {
           const chunk = backendNodeIds.slice(offset, offset + chunkSize);
           const group = new ObjectGroupScope(this.session);
           try {
+            let chunkShadowObjectIds = sharedShadowObjectIds;
+            let singleChunkShadowEntries: readonly ClosedShadowRootEntry[] | undefined;
+            if (useClosedShadow && singleChunk) {
+              singleChunkShadowEntries =
+                prediscovered ??
+                (await this.scanClosedShadowEntries(
+                  acquired,
+                  group,
+                  step,
+                  epoch,
+                  disposeSignal,
+                  options,
+                ));
+              if (this.disposeEpoch !== epoch) throw this.disposedError();
+            }
+
             const resolveWait: LedgerOptions = {
               ...withSignal(step(), disposeSignal),
               [ON_LATE_REPLY]: (reply) => {
@@ -1878,44 +2072,50 @@ export class IsolatedWorld {
                     .catch(() => {});
               },
             };
-            const resolved = await Promise.all(
-              chunk.map(async (backendNodeId) => {
-                try {
-                  const { object } = await this.session.sendWith('DOM.resolveNode', resolveWait, {
-                    backendNodeId,
-                    executionContextId: acquired.contextId,
-                    objectGroup: group.name,
-                  });
-                  if (group.releasing && object.objectId && !this.session.closed) {
-                    void this.session
-                      .sendWith(
-                        'Runtime.releaseObject',
-                        { timeout: 1000 },
-                        { objectId: object.objectId },
-                      )
-                      .catch(() => {});
-                    return undefined;
-                  }
-                  if (!object.objectId) {
-                    if (skipMissingNodes) return undefined;
-                    throw new StaleElementError('Node no longer exists', {
-                      reason: 'node-detached',
+            const [resolved, resolvedSingleShadows] = await Promise.all([
+              Promise.all(
+                chunk.map(async (backendNodeId) => {
+                  try {
+                    const { object } = await this.session.sendWith('DOM.resolveNode', resolveWait, {
+                      backendNodeId,
+                      executionContextId: acquired.contextId,
+                      objectGroup: group.name,
                     });
+                    if (group.releasing && object.objectId && !this.session.closed) {
+                      void this.session
+                        .sendWith(
+                          'Runtime.releaseObject',
+                          { timeout: 1000 },
+                          { objectId: object.objectId },
+                        )
+                        .catch(() => {});
+                      return undefined;
+                    }
+                    if (!object.objectId) {
+                      if (skipMissingNodes) return undefined;
+                      throw new StaleElementError('Node no longer exists', {
+                        reason: 'node-detached',
+                      });
+                    }
+                    return object.objectId;
+                  } catch (error) {
+                    if (isNodeGone(error)) {
+                      if (skipMissingNodes) return undefined;
+                      throw new StaleElementError('Node no longer exists', {
+                        cause: error,
+                        reason: 'node-detached',
+                      });
+                    }
+                    throw error;
                   }
-                  return object.objectId;
-                } catch (error) {
-                  if (isNodeGone(error)) {
-                    if (skipMissingNodes) return undefined;
-                    throw new StaleElementError('Node no longer exists', {
-                      cause: error,
-                      reason: 'node-detached',
-                    });
-                  }
-                  throw error;
-                }
-              }),
-            );
+                }),
+              ),
+              singleChunkShadowEntries?.length
+                ? resolveShadowIdsInto(group, singleChunkShadowEntries)
+                : Promise.resolve(undefined),
+            ]);
             if (this.disposeEpoch !== epoch) throw this.disposedError();
+            if (resolvedSingleShadows) chunkShadowObjectIds = resolvedSingleShadows;
 
             const validIndices: number[] = [];
             const objectIds: string[] = [];
@@ -1935,6 +2135,14 @@ export class IsolatedWorld {
             if (objectIds.length) {
               const prevInvoked: boolean = callbackInvokedOrUncertain;
               callbackInvokedOrUncertain = true;
+              const callArguments: Protocol.Runtime.CallArgument[] = useClosedShadow
+                ? [
+                    encodedArg,
+                    { value: objectIds.length },
+                    ...objectIds.map((objectId) => ({ objectId })),
+                    ...chunkShadowObjectIds.map((objectId) => ({ objectId })),
+                  ]
+                : [encodedArg, ...objectIds.map((objectId) => ({ objectId }))];
               let res: Protocol.Runtime.CallFunctionOnResponse;
               try {
                 res = await this.session.sendWith(
@@ -1946,7 +2154,7 @@ export class IsolatedWorld {
                       : { executionContextId: acquired.contextId }),
                     objectGroup: group.name,
                     functionDeclaration,
-                    arguments: [encodedArg, ...objectIds.map((objectId) => ({ objectId }))],
+                    arguments: callArguments,
                     returnByValue: true,
                     ...callFnExtras,
                   },
@@ -2015,6 +2223,8 @@ export class IsolatedWorld {
         if (entry) this.markEntryLost(slot, entry);
         else if (isWorldGone(error)) slot.recovering = true;
         if (!retry || attempt > 0 || callbackInvokedOrUncertain) throw error;
+      } finally {
+        void outerShadowGroup?.release().catch(() => {});
       }
     }
   }
@@ -2234,13 +2444,409 @@ export class IsolatedWorld {
       }
     }
   }
+
+  private async scanClosedShadowEntries(
+    acquired: WorldEntry,
+    group: ObjectGroupScope,
+    step: () => WaitOptions,
+    epoch: number,
+    disposeSignal: AbortSignal,
+    options: DiscoverClosedShadowRootsOptions,
+  ): Promise<ClosedShadowRootEntry[]> {
+    let rootObjectId: Protocol.Runtime.RemoteObjectId | undefined;
+    if (options.rootBackendNodeId !== undefined) {
+      const resolveWait: LedgerOptions = {
+        ...withSignal(step(), disposeSignal),
+        [ON_LATE_REPLY]: (reply) => {
+          const lateId = (reply as Protocol.DOM.ResolveNodeResponse | undefined)?.object?.objectId;
+          if (lateId && group.released && !this.session.closed)
+            void releaseObjectGroup(this.session, group.name);
+        },
+      };
+      let object: Protocol.Runtime.RemoteObject;
+      try {
+        ({ object } = await this.session.sendWith('DOM.resolveNode', resolveWait, {
+          backendNodeId: options.rootBackendNodeId,
+          executionContextId: acquired.contextId,
+          objectGroup: group.name,
+        }));
+      } catch (error) {
+        if (isNodeGone(error))
+          throw new StaleElementError('Root node no longer exists', {
+            cause: error,
+            reason: 'node-detached',
+          });
+        throw error;
+      }
+      if (this.disposeEpoch !== epoch) throw this.disposedError();
+      if (!object.objectId)
+        throw new StaleElementError('Root node no longer exists', { reason: 'node-detached' });
+      rootObjectId = object.objectId;
+    } else {
+      const mismatch =
+        acquired.kind === 'guard' ? `__nodriver_iso_mismatch_${randomUUID()}__` : undefined;
+      const guardCheck =
+        acquired.kind === 'guard'
+          ? `try{if(Object.getOwnPropertyDescriptor(globalThis,${JSON.stringify(GUARD_KEY)})?.value!==${JSON.stringify(acquired.token)})throw 0}catch{throw ${JSON.stringify(mismatch!)}};`
+          : '';
+      const docWait: LedgerOptions = {
+        ...withSignal(step(), disposeSignal),
+        [ON_LATE_REPLY]: (reply) => {
+          const res = reply as Protocol.Runtime.CallFunctionOnResponse | undefined;
+          if (!res || this.session.closed) return;
+          if (res.result?.objectId && group.released)
+            void releaseObjectGroup(this.session, group.name);
+          releaseObjects(this.session, [res.exceptionDetails?.exception?.objectId]);
+        },
+      };
+      const res = await this.session.sendWith('Runtime.callFunctionOn', docWait, {
+        ...(acquired.kind === 'strict'
+          ? { objectId: acquired.objectId }
+          : { executionContextId: acquired.contextId }),
+        objectGroup: group.name,
+        functionDeclaration: `function(){${guardCheck}return document.documentElement||document;}`,
+        returnByValue: false,
+        silent: true,
+      });
+      if (this.disposeEpoch !== epoch) {
+        releaseRemoteObjects(res, this.session);
+        throw this.disposedError();
+      }
+      throwEvaluationException(res, this.session, mismatch);
+      rootObjectId = res.result.objectId;
+      if (!rootObjectId) return [];
+    }
+    if (group.releasing) throw this.disposedError();
+    const { node } = await this.session.sendWith(
+      'DOM.describeNode',
+      withSignal(step(), disposeSignal),
+      {
+        objectId: rootObjectId,
+        depth: -1,
+        pierce: true,
+      },
+    );
+    if (this.disposeEpoch !== epoch) throw this.disposedError();
+    return collectShadowRootEntries(node, options.includeOpen === true);
+  }
+
+  /**
+   * Discovers author closed shadow roots (and optionally open shadow roots when `includeOpen: true`)
+   * in this frame without enabling `DOM`, `Runtime` or `Page`, without calling `DOM.getDocument`,
+   * and without writing any properties to `globalThis`.
+   *
+   * Uses a single frame-scoped `DOM.describeNode({ objectId, depth: -1, pierce: true })` and skips
+   * `contentDocument` subtrees so discovery stays strictly within this frame.
+   */
+  async discoverClosedShadowRoots(
+    options: DiscoverClosedShadowRootsOptions = {},
+  ): Promise<ClosedShadowDiscovery> {
+    if (options.rootBackendNodeId !== undefined)
+      positiveInt(options.rootBackendNodeId, 'rootBackendNodeId');
+    if (options.includeOpen !== undefined && typeof options.includeOpen !== 'boolean')
+      throw new TypeError('includeOpen must be a boolean');
+    if (this.session.closed) throw this.session.closedError();
+    if (options.signal?.aborted) throw abortReason(options.signal);
+
+    const epoch = this.disposeEpoch;
+    const disposeSignal = this.disposeController.signal;
+    const step = budget(options, 'closed shadow root discovery');
+    const retry = options.retryOnContextGone ?? true;
+
+    for (let attempt = 0; ; attempt++) {
+      const slot = this.activeSlot();
+      let entry: WorldEntry | undefined;
+      const group = new ObjectGroupScope(this.session);
+      try {
+        entry = await this.acquire(slot, step, false, epoch, disposeSignal, options.onEvent);
+        if (this.disposeEpoch !== epoch) throw this.disposedError();
+        const entries = await this.scanClosedShadowEntries(
+          entry,
+          group,
+          step,
+          epoch,
+          disposeSignal,
+          options,
+        );
+        return { frameId: this.frameId, entries };
+      } catch (error) {
+        if (this.disposeEpoch !== epoch) throw this.disposedError();
+        const siblingDetached =
+          !entry &&
+          this.scope === 'target' &&
+          !this.session.closed &&
+          error instanceof SessionEndedError;
+        if (!isWorldGone(error) && !siblingDetached) throw error;
+        if (entry) this.markEntryLost(slot, entry);
+        else if (isWorldGone(error)) slot.recovering = true;
+        if (!retry || attempt > 0) throw error;
+      } finally {
+        void group.release().catch(() => {});
+      }
+    }
+  }
+
+  /**
+   * Resolves this frame's closed shadow roots (and any optional `options.nodeBackendIds`) into this
+   * isolated world inside one temporary `ObjectGroupScope`, passes a frozen read-only
+   * `BrowserClosedShadowLookup` (`roots`, `hosts`, `slots`, `shadowRootOf()`, `assignedSlotOf()`,
+   * `composedParent()`, `isInComposedTree()`) as the first argument, `arg` as the second, and the
+   * frozen positional array of resolved `nodes` (`null` for missing nodes) as the third argument to
+   * `fn(shadow, arg, nodes)`, then releases the object group in O(1) on completion, error,
+   * cancellation or dispose.
+   *
+   * Never enables `DOM`, `Runtime` or `Page`, never writes to `globalThis` (fully compatible with
+   * `verification: 'none'`), and never shadows page globals inside `fn`'s lexical scope.
+   */
+  async withClosedShadowRoots<T = unknown, A = unknown>(
+    fn: (
+      shadow: BrowserClosedShadowLookup,
+      arg: A,
+      nodes: readonly (Node | null)[],
+    ) => T | Promise<T>,
+    arg?: A,
+    options: WithClosedShadowRootsOptions = {},
+  ): Promise<T> {
+    if (typeof fn !== 'function') throw new TypeError('withClosedShadowRoots requires a function');
+    if (options.rootBackendNodeId !== undefined)
+      positiveInt(options.rootBackendNodeId, 'rootBackendNodeId');
+    if (options.includeOpen !== undefined && typeof options.includeOpen !== 'boolean')
+      throw new TypeError('includeOpen must be a boolean');
+    let nodeBackendIds: readonly Protocol.DOM.BackendNodeId[] = [];
+    if (options.nodeBackendIds !== undefined) {
+      if (!Array.isArray(options.nodeBackendIds))
+        throw new TypeError('nodeBackendIds must be an array');
+      for (const id of options.nodeBackendIds) positiveInt(id, 'nodeBackendId');
+      nodeBackendIds = options.nodeBackendIds;
+    }
+    const prediscovered =
+      options.discovered !== undefined
+        ? normalizeDiscoveredShadowRoots(options.discovered, this.frameId)
+        : undefined;
+    if (this.session.closed) throw this.session.closedError();
+    if (options.signal?.aborted) throw abortReason(options.signal);
+
+    const epoch = this.disposeEpoch;
+    const disposeSignal = this.disposeController.signal;
+    const step = budget(options, 'closed shadow root evaluation');
+    const retry = options.retryOnContextGone ?? true;
+    const encodedArg = encodeCallArgument(arg);
+    const fnSource = fn.toString();
+    const callFnExtras = {
+      ...(options.silent !== undefined ? { silent: options.silent } : {}),
+      ...(options.throwOnSideEffect !== undefined
+        ? { throwOnSideEffect: options.throwOnSideEffect }
+        : {}),
+      ...(options.userGesture !== undefined ? { userGesture: options.userGesture } : {}),
+    };
+
+    for (let attempt = 0; ; attempt++) {
+      const slot = this.activeSlot();
+      let entry: WorldEntry | undefined;
+      let callbackInvokedOrUncertain = false;
+      const group = new ObjectGroupScope(this.session);
+      try {
+        const acquired = await this.acquire(
+          slot,
+          step,
+          false,
+          epoch,
+          disposeSignal,
+          options.onEvent,
+        );
+        entry = acquired;
+        if (this.disposeEpoch !== epoch) throw this.disposedError();
+
+        const entries =
+          prediscovered ??
+          (await this.scanClosedShadowEntries(
+            acquired,
+            group,
+            step,
+            epoch,
+            disposeSignal,
+            options,
+          ));
+        if (this.disposeEpoch !== epoch) throw this.disposedError();
+
+        const resolvedIds: Protocol.Runtime.RemoteObjectId[] = [];
+        let resolvedNodeIds: Array<Protocol.Runtime.RemoteObjectId | undefined> = [];
+        if (nodeBackendIds.length || entries.length) {
+          const resolveWait: LedgerOptions = {
+            ...withSignal(step(), disposeSignal),
+            [ON_LATE_REPLY]: (reply) => {
+              const lateId = (reply as Protocol.DOM.ResolveNodeResponse | undefined)?.object
+                ?.objectId;
+              if (lateId && group.released && !this.session.closed)
+                void releaseObjectGroup(this.session, group.name);
+            },
+          };
+          const resolveOne = async (
+            backendNodeId: Protocol.DOM.BackendNodeId,
+          ): Promise<Protocol.Runtime.RemoteObjectId | undefined> => {
+            try {
+              const { object } = await this.session.sendWith('DOM.resolveNode', resolveWait, {
+                backendNodeId,
+                executionContextId: acquired.contextId,
+                objectGroup: group.name,
+              });
+              if (group.releasing) {
+                if (object.objectId && !this.session.closed)
+                  void releaseObjectGroup(this.session, group.name);
+                return undefined;
+              }
+              return object.objectId;
+            } catch (error) {
+              if (isNodeGone(error)) return undefined;
+              throw error;
+            }
+          };
+          const [nodesResolved, shadowsResolved] = await Promise.all([
+            nodeBackendIds.length
+              ? Promise.all(nodeBackendIds.map(resolveOne))
+              : Promise.resolve([] as Array<Protocol.Runtime.RemoteObjectId | undefined>),
+            entries.length
+              ? Promise.all(entries.map((item) => resolveOne(item.shadowRootBackendNodeId)))
+              : Promise.resolve([] as Array<Protocol.Runtime.RemoteObjectId | undefined>),
+          ]);
+          if (this.disposeEpoch !== epoch) throw this.disposedError();
+          resolvedNodeIds = nodesResolved;
+          for (const id of shadowsResolved) if (id) resolvedIds.push(id);
+        }
+
+        const mismatch =
+          acquired.kind === 'guard' ? `__nodriver_iso_mismatch_${randomUUID()}__` : undefined;
+        const guardCheck =
+          acquired.kind === 'guard'
+            ? `try{if(Object.getOwnPropertyDescriptor(globalThis,${JSON.stringify(GUARD_KEY)})?.value!==${JSON.stringify(acquired.token)})throw 0}catch{throw ${JSON.stringify(mismatch!)}};`
+            : '';
+        const nodeCount = nodeBackendIds.length;
+        const functionDeclaration =
+          nodeCount > 0
+            ? `((__nd_fn)=>function(...__nd_a){${guardCheck}const __nd_arg=__nd_a[0];const __nd_nodes=Object.freeze(__nd_a.slice(1,${1 + nodeCount}));const __nd_start=${1 + nodeCount};${BUILD_CLOSED_SHADOW_LOOKUP_BODY}return __nd_fn(__nd_lookup,__nd_arg,__nd_nodes);})(${fnSource})`
+            : `((__nd_fn)=>function(...__nd_a){${guardCheck}const __nd_arg=__nd_a[0];const __nd_nodes=Object.freeze([]);const __nd_start=1;${BUILD_CLOSED_SHADOW_LOOKUP_BODY}return __nd_fn(__nd_lookup,__nd_arg,__nd_nodes);})(${fnSource})`;
+        const callArguments: Protocol.Runtime.CallArgument[] = [
+          encodedArg,
+          ...resolvedNodeIds.map((objectId) => (objectId ? { objectId } : { value: null })),
+          ...resolvedIds.map((objectId) => ({ objectId })),
+        ];
+
+        callbackInvokedOrUncertain = true;
+        let res: Protocol.Runtime.CallFunctionOnResponse;
+        try {
+          res = await this.session.sendWith(
+            'Runtime.callFunctionOn',
+            withLateExceptionCleanup(step(), this.session, disposeSignal),
+            {
+              ...(acquired.kind === 'strict'
+                ? { objectId: acquired.objectId }
+                : { executionContextId: acquired.contextId }),
+              objectGroup: group.name,
+              functionDeclaration,
+              arguments: callArguments,
+              awaitPromise: true,
+              returnByValue: true,
+              ...callFnExtras,
+            },
+          );
+        } catch (error) {
+          if (isFailedBeforeCall(error)) callbackInvokedOrUncertain = false;
+          throw error;
+        }
+        if (this.disposeEpoch !== epoch) {
+          releaseRemoteObjects(res, this.session);
+          throw this.disposedError();
+        }
+        try {
+          throwEvaluationException(res, this.session, mismatch);
+        } catch (error) {
+          if (isFailedBeforeCall(error)) callbackInvokedOrUncertain = false;
+          throw error;
+        }
+        return decodeRemoteValue(res.result) as T;
+      } catch (error) {
+        if (this.disposeEpoch !== epoch) throw this.disposedError();
+        const siblingDetached =
+          !entry &&
+          this.scope === 'target' &&
+          !this.session.closed &&
+          error instanceof SessionEndedError;
+        if (!isWorldGone(error) && !siblingDetached) throw error;
+        if (entry) this.markEntryLost(slot, entry);
+        else if (isWorldGone(error)) slot.recovering = true;
+        if (!retry || attempt > 0 || callbackInvokedOrUncertain) throw error;
+      } finally {
+        void group.release().catch(() => {});
+      }
+    }
+  }
 }
 
+// Blink can reuse a session-private name per frame without retaining historical frame IDs here.
+const probeWorldNames = new WeakMap<Session, string>();
+/** @internal Read-only probes share a realm while owning their wrapper and cancellation. */
+export function createProbeWorld(session: Session, frameId: string): IsolatedWorld {
+  let worldName = probeWorldNames.get(session);
+  if (!worldName) {
+    worldName = randomUUID();
+    probeWorldNames.set(session, worldName);
+  }
+  return createIsolatedWorld(session, {
+    frameId,
+    worldName,
+    scope: 'session',
+    verification: 'none',
+  });
+}
 export function createIsolatedWorld(
   session: Session,
   options: IsolatedWorldOptions = {},
 ): IsolatedWorld {
   return new IsolatedWorld(session, options);
+}
+
+/**
+ * Convenience wrapper for `world.discoverClosedShadowRoots(options)`: discovers author closed
+ * shadow roots in `world`'s frame without enabling `DOM`, `Runtime` or `Page` and without touching
+ * `globalThis`.
+ */
+export function discoverClosedShadowRoots(
+  world: IsolatedWorld,
+  options: DiscoverClosedShadowRootsOptions = {},
+): Promise<ClosedShadowDiscovery> {
+  return world.discoverClosedShadowRoots(options);
+}
+
+/**
+ * Convenience wrapper for `world.withClosedShadowRoots(fn, arg, options)`: runs
+ * `fn(shadow, arg, nodes)` in `world` with a frozen read-only `BrowserClosedShadowLookup`
+ * (`roots`, `hosts`, `slots`, `shadowRootOf`, `assignedSlotOf`, `composedParent`,
+ * `isInComposedTree`), optional resolved `options.nodeBackendIds`, and O(1) object-group cleanup,
+ * with zero `globalThis` writes.
+ */
+export function withClosedShadowRoots<T = unknown, A = unknown>(
+  world: IsolatedWorld,
+  fn: (
+    shadow: BrowserClosedShadowLookup,
+    arg: A,
+    nodes: readonly (Node | null)[],
+  ) => T | Promise<T>,
+  arg?: A,
+  options: WithClosedShadowRootsOptions = {},
+): Promise<T> {
+  return world.withClosedShadowRoots<T, A>(fn, arg, options);
+}
+
+function lookupByFrame<V>(
+  source: ReadonlyMap<string, V> | Readonly<Record<string, V>> | undefined,
+  frameId: string,
+  name: string,
+): V | undefined {
+  if (source === undefined) return undefined;
+  if (source instanceof Map) return source.get(frameId);
+  if (typeof source !== 'object' || source === null || Array.isArray(source))
+    throw new TypeError(`${name} must be a Map or plain object`);
+  return Object.hasOwn(source, frameId) ? (source as Record<string, V>)[frameId] : undefined;
 }
 
 /**
@@ -2309,16 +2915,25 @@ export class IsolatedWorldPool {
     return this.world(frameId).evaluate<T, A>(fn, arg, options);
   }
 
-  /**
-   * Fans out an isolated-world evaluation across `frameIds` under one shared timeout/signal,
-   * isolating per-frame detachments (`status: 'detached'`) and per-frame script errors
-   * (`status: 'error'`) so one disappearing subframe never aborts sibling frames.
-   */
-  async evaluateAll<T = unknown, A = unknown>(
-    frameIds: readonly string[],
-    fn: string | ((arg: A) => T | Promise<T>),
+  /** Evaluates with closed shadow root lookup in a single frame managed by this pool. */
+  withClosedShadowRoots<T = unknown, A = unknown>(
+    frameId: string,
+    fn: (
+      shadow: BrowserClosedShadowLookup,
+      arg: A,
+      nodes: readonly (Node | null)[],
+    ) => T | Promise<T>,
     arg?: A,
-    options: IsolatedEvaluateOptions & { concurrency?: number } = {},
+    options: WithClosedShadowRootsOptions = {},
+  ): Promise<T> {
+    return this.world(frameId).withClosedShadowRoots<T, A>(fn, arg, options);
+  }
+
+  private async fanOutFrames<T>(
+    frameIds: readonly string[],
+    options: WaitOptions & { concurrency?: number },
+    label: string,
+    runFrame: (frameId: string, frameWait: WaitOptions) => Promise<T>,
   ): Promise<Array<FrameEvaluationOutcome<T>>> {
     if (!Array.isArray(frameIds)) throw new TypeError('frameIds must be an array');
     for (const frameId of frameIds) {
@@ -2326,24 +2941,13 @@ export class IsolatedWorldPool {
     }
     const concurrency = options.concurrency ?? Infinity;
     if (concurrency !== Infinity) positiveInt(concurrency, 'concurrency');
-    if (options.executionTimeout !== undefined) {
-      if (
-        !Number.isFinite(options.executionTimeout) ||
-        options.executionTimeout <= 0 ||
-        options.executionTimeout > MAX_TIMEOUT
-      )
-        throw new RangeError(
-          `executionTimeout must be a positive finite number up to ${MAX_TIMEOUT} ms`,
-        );
-    }
-    const step = budget(options, 'IsolatedWorldPool.evaluateAll');
+    const step = budget(options, label);
     if (this.disposed)
       throw new StaleElementError('IsolatedWorldPool was disposed', { reason: 'disposed' });
     if (this.session.closed) throw this.session.closedError();
     if (options.signal?.aborted) throw abortReason(options.signal);
     if (!frameIds.length) return [];
 
-    const { concurrency: _unused, ...evalOptions } = options;
     const outcomes = new Array<FrameEvaluationOutcome<T>>(frameIds.length);
     const fatalController = new AbortController();
     let cursor = 0;
@@ -2374,10 +2978,7 @@ export class IsolatedWorldPool {
           return;
         }
         try {
-          const value = await this.world(frameId).evaluate<T, A>(fn, arg, {
-            ...evalOptions,
-            ...withSignal(remaining, fatalController.signal),
-          });
+          const value = await runFrame(frameId, withSignal(remaining, fatalController.signal));
           outcomes[idx] = { status: 'ok', frameId, value };
         } catch (error) {
           if (
@@ -2418,6 +3019,111 @@ export class IsolatedWorldPool {
     await Promise.all(Array.from({ length: workers }, () => worker()));
     if (hasFatal) throw fatalError;
     return outcomes;
+  }
+
+  /**
+   * Fans out an isolated-world evaluation across `frameIds` under one shared timeout/signal,
+   * isolating per-frame detachments (`status: 'detached'`) and per-frame script errors
+   * (`status: 'error'`) so one disappearing subframe never aborts sibling frames.
+   */
+  async evaluateAll<T = unknown, A = unknown>(
+    frameIds: readonly string[],
+    fn: string | ((arg: A) => T | Promise<T>),
+    arg?: A,
+    options: IsolatedEvaluateOptions & { concurrency?: number } = {},
+  ): Promise<Array<FrameEvaluationOutcome<T>>> {
+    if (options.executionTimeout !== undefined) {
+      if (
+        !Number.isFinite(options.executionTimeout) ||
+        options.executionTimeout <= 0 ||
+        options.executionTimeout > MAX_TIMEOUT
+      )
+        throw new RangeError(
+          `executionTimeout must be a positive finite number up to ${MAX_TIMEOUT} ms`,
+        );
+    }
+    const { concurrency: _unused, ...evalOptions } = options;
+    return this.fanOutFrames(
+      frameIds,
+      options,
+      'IsolatedWorldPool.evaluateAll',
+      (frameId, frameWait) =>
+        this.world(frameId).evaluate<T, A>(fn, arg, { ...evalOptions, ...frameWait }),
+    );
+  }
+
+  /**
+   * Fans out `withClosedShadowRoots()` across `frameIds` under one shared timeout/signal,
+   * isolating per-frame detachments (`status: 'detached'`) and per-frame script errors
+   * (`status: 'error'`) with zero `*.enable` commands and zero `globalThis` writes.
+   */
+  async withClosedShadowRootsAll<T = unknown, A = unknown>(
+    frameIds: readonly string[],
+    fn: (
+      shadow: BrowserClosedShadowLookup,
+      arg: A,
+      nodes: readonly (Node | null)[],
+    ) => T | Promise<T>,
+    arg?: A,
+    options: WithClosedShadowRootsAllOptions = {},
+  ): Promise<Array<FrameEvaluationOutcome<T>>> {
+    if (typeof fn !== 'function')
+      throw new TypeError('withClosedShadowRootsAll requires a function');
+    if (options.includeOpen !== undefined && typeof options.includeOpen !== 'boolean')
+      throw new TypeError('includeOpen must be a boolean');
+    if (
+      options.discoveredByFrame !== undefined &&
+      !(options.discoveredByFrame instanceof Map) &&
+      (typeof options.discoveredByFrame !== 'object' ||
+        options.discoveredByFrame === null ||
+        Array.isArray(options.discoveredByFrame))
+    )
+      throw new TypeError('discoveredByFrame must be a Map or plain object');
+    if (
+      options.nodeBackendIdsByFrame !== undefined &&
+      !(options.nodeBackendIdsByFrame instanceof Map) &&
+      (typeof options.nodeBackendIdsByFrame !== 'object' ||
+        options.nodeBackendIdsByFrame === null ||
+        Array.isArray(options.nodeBackendIdsByFrame))
+    )
+      throw new TypeError('nodeBackendIdsByFrame must be a Map or plain object');
+    if (Array.isArray(frameIds)) {
+      for (const frameId of frameIds) {
+        if (!frameId) continue;
+        const pre = lookupByFrame(options.discoveredByFrame, frameId, 'discoveredByFrame');
+        if (pre !== undefined) normalizeDiscoveredShadowRoots(pre, frameId);
+        const ids = lookupByFrame(options.nodeBackendIdsByFrame, frameId, 'nodeBackendIdsByFrame');
+        if (ids !== undefined) {
+          if (!Array.isArray(ids)) throw new TypeError('nodeBackendIds must be an array');
+          for (const id of ids) positiveInt(id, 'nodeBackendId');
+        }
+      }
+    }
+    const {
+      concurrency: _concurrency,
+      discoveredByFrame,
+      nodeBackendIdsByFrame,
+      ...shadowOptions
+    } = options;
+    return this.fanOutFrames(
+      frameIds,
+      options,
+      'IsolatedWorldPool.withClosedShadowRootsAll',
+      (frameId, frameWait) => {
+        const discovered = lookupByFrame(discoveredByFrame, frameId, 'discoveredByFrame');
+        const nodeBackendIds = lookupByFrame(
+          nodeBackendIdsByFrame,
+          frameId,
+          'nodeBackendIdsByFrame',
+        );
+        return this.world(frameId).withClosedShadowRoots<T, A>(fn, arg, {
+          ...shadowOptions,
+          ...(discovered !== undefined ? { discovered } : {}),
+          ...(nodeBackendIds !== undefined ? { nodeBackendIds } : {}),
+          ...frameWait,
+        });
+      },
+    );
   }
 
   /** Invalidates one frame's cached world or every frame in this pool. */
@@ -2472,6 +3178,44 @@ export async function evaluateAcrossFrames<T = unknown, A = unknown>(
   });
   try {
     return await pool.evaluateAll<T, A>(frameIds, fn, arg, options);
+  } finally {
+    pool.dispose();
+  }
+}
+
+/**
+ * Fans out `withClosedShadowRoots()` across multiple `frameIds` on `session` without enabling any
+ * CDP domain and without writing to `globalThis`. Tolerates disappearing subframes
+ * (`status: 'detached'`) and per-frame script errors (`status: 'error'`), supports per-frame
+ * `discoveredByFrame` / `nodeBackendIdsByFrame`, and shares connection-level target caches when
+ * `scope: 'target'`.
+ */
+export async function withClosedShadowRootsAcrossFrames<T = unknown, A = unknown>(
+  session: Session,
+  frameIds: readonly string[],
+  fn: (
+    shadow: BrowserClosedShadowLookup,
+    arg: A,
+    nodes: readonly (Node | null)[],
+  ) => T | Promise<T>,
+  arg?: A,
+  options: WithClosedShadowRootsAcrossFramesOptions = {},
+): Promise<Array<FrameEvaluationOutcome<T>>> {
+  let worldName = options.worldName;
+  if (worldName === undefined && (options.scope ?? 'session') === 'target') {
+    worldName = connectionDefaultWorldNames.get(session.connection);
+    if (!worldName) connectionDefaultWorldNames.set(session.connection, (worldName = randomUUID()));
+  }
+  const pool = new IsolatedWorldPool(session, {
+    worldName,
+    grantUniversalAccess: options.grantUniversalAccess,
+    scope: options.scope,
+    targetId: options.targetId,
+    verification: options.verification,
+    onEvent: options.onEvent,
+  });
+  try {
+    return await pool.withClosedShadowRootsAll<T, A>(frameIds, fn, arg, options);
   } finally {
     pool.dispose();
   }

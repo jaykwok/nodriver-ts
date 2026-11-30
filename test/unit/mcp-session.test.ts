@@ -104,8 +104,8 @@ test('an action interrupted by a dialog returns at once and keeps both queues un
     }),
   );
   expect(reply.result).toBeUndefined();
-  expect(reply.summary).toMatchObject({ tabId: 'tab', pending: true, dialog: { type: 'confirm' } });
-  expect(listeners()).toBe(2);
+  expect(reply.summary).toMatchObject({ tabId: 't1', pending: true, dialog: { type: 'confirm' } });
+  expect(listeners()).toBe(2); // The two dialog listeners stay installed between actions.
   expect(session.status().queuedOperations).toBe(1);
   expect(allocation.size).toBe(1);
 
@@ -176,7 +176,7 @@ test('a failed background action is reported as an event, not an unhandled rejec
   expect(notified).toBeGreaterThan(0);
   expect(session.eventLog().events.at(-1)).toMatchObject({
     type: 'action-failed',
-    tabId: 'tab',
+    tabId: 't1',
     error: 'Input click interrupted',
   });
   await session.dispose();
@@ -501,11 +501,25 @@ test('tools refuse arguments they would ignore', async (t) => {
     ['browser_drag', { tabId, from: 'e1', to: 'e2', toX: 1 }],
     ['browser_drag', { tabId, from: 'e1', toY: 1 }],
     ['browser_drag', { tabId, from: 'e1' }],
-    ['browser_scroll', { tabId, ref: 'e1', deltaY: 10 }],
-    ['browser_scroll', { tabId, ref: 'e1', deltaX: -1 }],
     ['browser_scroll', { tabId, ref: 'e1', x: 0 }],
     ['browser_scroll', { tabId, ref: 'e1', y: 1 }],
+    ['browser_scroll', { tabId, direction: 'down', deltaY: 10 }],
+    ['browser_scroll', { tabId, pages: 0.5 }],
+    ['browser_find', { tabId, selector: 'a', frameId: 'f1', allFrames: true }],
+    ['browser_wait', { tabId }],
+    ['browser_wait', { tabId, selector: 'a', text: 'hi' }],
+    ['browser_wait', { tabId, selector: 'a', state: 'visible', visible: true }],
+    ['browser_wait', { tabId, text: 'hi', state: 'visible' }],
     ['browser_screenshot', { tabId, ref: 'e1', fullPage: true }],
+    ['browser_screenshot', { tabId, includeFrames: true }],
+    ['browser_screenshot', { tabId, fullPage: true, maxWidth: 800 }],
+    ['browser_screenshot', { tabId, ref: 'e1', maxWidth: 800 }],
+    ['browser_screenshot', { tabId, marks: 'interactive', scale: 1, maxWidth: 800 }],
+    ['browser_network', { tabId, action: 'start', onlyErrors: true }],
+    ['browser_network', { tabId, action: 'read', requestId: 'r1' }],
+    ['browser_network', { tabId, action: 'body' }],
+    ['browser_console', { tabId, action: 'read', includeRuntime: true }],
+    ['browser_console', { tabId, action: 'start', onlyErrors: true }],
   ] as const) {
     const reply = await tool(name, args);
     expect(reply.isError).toBe(true);
@@ -517,9 +531,12 @@ test('tools refuse arguments they would ignore', async (t) => {
     ['browser_drag', { tabId, from: 'e1', to: 'e2' }],
     ['browser_drag', { tabId, from: 'e1', toX: 1, toY: 2 }],
     ['browser_scroll', { tabId, ref: 'e1', deltaX: 0, deltaY: 0 }],
+    ['browser_scroll', { tabId, ref: 'e1', deltaY: 10 }],
+    ['browser_scroll', { tabId, ref: 'e1', direction: 'down', pages: 0.5 }],
     ['browser_scroll', { tabId, deltaY: 10, x: 1 }],
     ['browser_screenshot', { tabId, fullPage: true }],
     ['browser_screenshot', { tabId, ref: 'e1' }],
+    ['browser_screenshot', { tabId, maxWidth: 800 }],
   ] as const) {
     const reply = await tool(name, args);
     expect(reply.isError).toBe(true);
@@ -542,7 +559,7 @@ test('a failed follow-up snapshot does not turn a completed action into an error
   expect(reply.isError).toBeFalsy();
   expect(reported(reply)).toMatchObject({
     pressed: 'Enter',
-    tabId: 'tab',
+    tabId: 't1',
     snapshotError: 'Tree is gone',
   });
   expect(reported(reply).snapshot).toBeUndefined();

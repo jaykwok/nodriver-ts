@@ -109,7 +109,8 @@ const SEARCH = `function(spec, visible, limit, walk, useDocument, ...extra) {
   const textOf = e => { let t = texts.get(e); if (t === undefined) { t = norm(e.textContent || ''); texts.set(e, t); } return t; };
   let items = [];
   for (const root of roots) {
-    if (spec.css !== undefined) items.push(...root.querySelectorAll(spec.css));
+    if (!root || (root.nodeType === 11 && 'host' in root && (!root.host || !root.host.isConnected))) continue;
+    if (spec.css !== undefined) { for (const el of root.querySelectorAll(spec.css)) items.push(el); }
     else if (spec.xpath !== undefined) {
       const doc = root.ownerDocument || root;
       const results = doc.evaluate(spec.xpath, root, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE);
@@ -139,11 +140,16 @@ const SEARCH = `function(spec, visible, limit, walk, useDocument, ...extra) {
       }
       for (const e of all) if (matched.has(e) && !hasDescendant.has(e)) items.push(e);
     }
-    if (spec.text === undefined && !visible && items.length >= limit) break;
+    if (spec.text === undefined && !visible && spec.matchVisible === undefined && spec.matchEnabled === undefined && items.length >= limit) break;
   }
   if (spec.text !== undefined) items.sort((a, b) => textOf(a).length - textOf(b).length);
   const selected = [];
-  for (const e of items) { if (selected.length >= limit) break; if (!visible || shown(e)) selected.push(e); }
+  for (const e of items) {
+    if (selected.length >= limit) break;
+    if (spec.matchVisible !== undefined ? shown(e) !== spec.matchVisible : visible && !shown(e)) continue;
+    if (spec.matchEnabled !== undefined && enabled(e) !== spec.matchEnabled) continue;
+    selected.push(e);
+  }
   return selected;
 }`;
 /**
@@ -179,6 +185,7 @@ export async function query(
   selector: Selector,
   options: QueryOptions = {},
   scope?: Protocol.DOM.BackendNodeId,
+  filter?: { visible?: boolean; enabled?: boolean },
 ): Promise<Element[]> {
   if (frame.detached)
     throw new StaleElementError('Cannot query detached frame', { reason: 'frame-detached' });
@@ -192,7 +199,11 @@ export async function query(
   const pierce = options.pierce !== false && !('xpath' in normalized);
   const group = `nodriver-query-${++queryId}`;
   const args = (walk: boolean, useDocument: boolean) => [
-    { value: normalized },
+    {
+      value: filter
+        ? { ...normalized, matchVisible: filter.visible, matchEnabled: filter.enabled }
+        : normalized,
+    },
     { value: options.visible ?? 'text' in normalized },
     { value: options.limit ?? 10_000 },
     { value: walk },
@@ -255,27 +266,32 @@ export async function query(
       } else {
         roots = closed;
       }
-      const objects = await Promise.all(
-        roots.map(async (backendNodeId) => {
+      const resolvedObjects = await Promise.all(
+        roots.map(async (backendNodeId, index) => {
           try {
             const { object } = await session.sendWith('DOM.resolveNode', step(), {
               backendNodeId,
               executionContextId: context,
               objectGroup: group,
             });
-            if (!object.objectId)
+            if (!object.objectId) {
+              if (index > 0) return undefined;
               throw new StaleElementError('Node no longer exists', { reason: 'node-detached' });
+            }
             return object.objectId;
           } catch (error) {
-            if (isNodeGone(error))
+            if (isNodeGone(error)) {
+              if (index > 0) return undefined;
               throw new StaleElementError('Node no longer exists', {
                 cause: error,
                 reason: 'node-detached',
               });
+            }
             throw error;
           }
         }),
       );
+      const objects = resolvedObjects.filter((id): id is string => Boolean(id));
       result = await session.sendWith('Runtime.callFunctionOn', step(), {
         objectId: objects[0]!,
         objectGroup: group,

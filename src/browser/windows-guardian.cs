@@ -222,7 +222,7 @@ public static class NodriverGuardian {
             child = Launch(config, job, out logger);
             Send(new { type = "started", pid = child.ProcessId });
             int reportTicks = 0;
-            while (WaitForSingleObject(child.Process, 20) == 258) {
+            while (WaitForSingleObject(child.Process, Released ? 0xFFFFFFFFu : 20u) == 258) {
                 if (!Released && Lost) { TerminateAndWait(job); break; }
                 Dictionary<string, object> command;
                 while (!Released && Commands.TryDequeue(out command)) {

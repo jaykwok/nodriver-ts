@@ -328,3 +328,254 @@ test('MCP download wait runs beside the triggering click, before or after it', a
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('MCP 1.2 ergonomics: short aliases, snapshot feedback, role find, wait states, container scroll, ref evaluate and obscuredBy', async () => {
+  const site = await serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === '/missing-endpoint') return new Response('Missing', { status: 404 });
+      if (path === '/scroll-child')
+        return new Response(
+          '<!doctype html><body style="margin:0"><div id="inner-scroll" style="width:100%;height:100px;overflow:auto"><div style="height:900px">Scroll here</div></div>',
+          { headers: { 'content-type': 'text/html' } },
+        );
+      if (path === '/child') {
+        return new Response(
+          `<!doctype html><title>Child</title><body>
+            <button id="child-btn">Child Action</button>
+          </body>`,
+          { headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
+      return new Response(
+        `<!doctype html><title>Ergonomics Demo</title><body style="margin:0">
+          <div role="alert"><p id="err">Invalid password</p></div>
+          <div style="display:none"><button class="item">Hidden Item</button></div>
+          <button class="item" disabled>Disabled Item</button>
+          <button class="item" id="visible-btn">Visible Item</button>
+          <input id="pw" type="password" value="top-secret-password" />
+          <input id="search" type="text" value="old" />
+          <div id="spinner">Loading...</div>
+          <div id="panel" style="width:260px;height:140px;overflow-y:auto;border:1px solid #888">
+            <div style="height:600px;padding:12px">Panel content</div>
+          </div>
+          <div style="position:relative;width:160px;height:44px;margin-top:8px">
+            <button id="blocked" style="position:absolute;inset:0">Blocked Target</button>
+            <button id="overlay" style="position:absolute;inset:0;z-index:10" onclick="this.remove()">Dismiss Banner</button>
+          </div>
+          <iframe src="/child" style="width:200px;height:60px"></iframe>
+          <script>
+            document.getElementById('search').addEventListener('keydown', (e) => {
+              if (e.key === 'Enter') {
+                document.getElementById('spinner')?.remove();
+                const done = document.createElement('div');
+                done.id = 'submitted';
+                done.textContent = 'Search ready: ' + e.target.value;
+                document.body.appendChild(done);
+              }
+            });
+          </script>
+        </body>`,
+        { headers: { 'content-type': 'text/html; charset=utf-8' } },
+      );
+    },
+  });
+  const server = createBrowserMcpServer({
+    launch: {
+      headless: process.env.NODRIVER_HEADFUL !== '1',
+      transport: 'pipe',
+      args: ['--site-per-process'],
+    },
+  });
+  const client = new Client(
+    { name: 'ergonomics-int', version: '1' },
+    { versionNegotiation: { mode: { pin: '2026-07-28' } } },
+  );
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const tool = (name: string, args: Record<string, unknown> = {}) =>
+    client.callTool({ name, arguments: args }) as Promise<CallToolResult>;
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const res = await tool(name, args);
+    if (res.isError) throw new Error(JSON.stringify(res.content));
+    return res.structuredContent as any;
+  };
+  try {
+    await server.connect(b);
+    await client.connect(a);
+    // 1. browser_open with snapshot:true returns short alias t1, title, feedback alert text, masked password.
+    const opened = await tool('browser_open', {
+      url: `http://127.0.0.1:${site.port}/`,
+      snapshot: true,
+      snapshotMode: 'interactive',
+    });
+    expect(opened.isError).toBeFalsy();
+    const openData = opened.structuredContent as any;
+    expect(openData.tabId).toBe('t1');
+    expect(openData.inputPolicy).toBeUndefined();
+    const openText = (opened.content[0] as { text: string }).text;
+    expect(openText).toContain('Invalid password');
+    expect(openText).not.toContain('top-secret-password');
+    const tabId = openData.tabId as string;
+
+    // 2. browser_find with {role, name}, pre-limit visible+enabled filtering, and allFrames.
+    const visibleItems = await call('browser_find', {
+      tabId,
+      selector: '.item',
+      visible: true,
+      enabled: true,
+      limit: 1,
+    });
+    expect(visibleItems.elements).toHaveLength(1);
+    expect(visibleItems.elements[0].name).toBe('Visible Item');
+
+    const childBtns = await call('browser_find', {
+      tabId,
+      selector: { role: 'button', name: 'Child Action' },
+      allFrames: true,
+    });
+    expect(childBtns.elements).toHaveLength(1);
+    expect(childBtns.elements[0].frameId).not.toBe('f1');
+
+    // 3. browser_evaluate with ref bound as el.
+    const evalRes = await call('browser_evaluate', {
+      tabId,
+      ref: visibleItems.elements[0].ref,
+      arg: { prefix: 'tag:' },
+      world: 'isolated',
+      script: 'return arg.prefix + el.id;',
+    });
+    expect(evalRes).toEqual({ type: 'json', value: 'tag:visible-btn' });
+    const boundedRef = { tabId, ref: visibleItems.elements[0].ref, world: 'isolated' };
+    const expired = await tool('browser_evaluate', {
+      ...boundedRef,
+      timeout: 700,
+      script: `
+      el.dataset.syncProbe = 'started';
+      const until = performance.now() + 1800;
+      while (performance.now() < until) {}
+      el.dataset.syncProbe = 'overran';
+    `,
+    });
+    expect(expired.isError).toBe(true);
+    const probe = await call('browser_evaluate', {
+      ...boundedRef,
+      script: 'return el.dataset.syncProbe',
+    });
+    expect(probe.value).toBe('started');
+
+    // 4. browser_fill(submit:true) + browser_wait(ref detached + text).
+    const spinnerRef = (await call('browser_find', { tabId, selector: '#spinner' })).elements[0]
+      .ref;
+    const searchRef = (await call('browser_find', { tabId, selector: '#search' })).elements[0].ref;
+    await call('browser_type', {
+      tabId,
+      ref: searchRef,
+      text: 'nodriver',
+      replace: true,
+      submit: true,
+      waitFor: 'none',
+    });
+    const gone = await call('browser_wait', { tabId, ref: spinnerRef, state: 'detached' });
+    expect(gone.matched).toBe(true);
+    const appeared = await call('browser_wait', { tabId, text: 'Search ready: nodriver' });
+    expect(appeared.matched).toBe(true);
+
+    // 5. browser_scroll container with direction + boundary receipt.
+    const panelRef = (await call('browser_find', { tabId, selector: '#panel' })).elements[0].ref;
+    const scrolled = await call('browser_scroll', {
+      tabId,
+      ref: panelRef,
+      direction: 'down',
+      pages: 1,
+    });
+    expect(scrolled.moved).toBe(true);
+    expect(scrolled.scrollTop).toBeGreaterThan(0);
+    expect(scrolled.atTop).toBe(false);
+
+    // 6. browser_click obstruction returns obscuredBy with clickable overlay ref.
+    const blockedRef = (await call('browser_find', { tabId, selector: '#blocked' })).elements[0]
+      .ref;
+    const blocked = await tool('browser_click', { tabId, ref: blockedRef, timeout: 600 });
+    expect(blocked.isError).toBe(true);
+    const blockedErr = blocked.structuredContent as any;
+    expect(blockedErr.retryable).toBe(true);
+    expect(blockedErr.obscuredBy).toMatchObject({
+      tag: 'button',
+      text: 'Dismiss Banner',
+    });
+    await call('browser_click', { tabId, ref: blockedErr.obscuredBy.ref, waitFor: 'none' });
+    const unblocked = await call('browser_click', { tabId, ref: blockedRef, waitFor: 'none' });
+    expect(unblocked.clicked).toBe(blockedRef);
+
+    for (const host of ['127.0.0.1', 'localhost']) {
+      const childUrl = `http://${host}:${site.port}/scroll-child`;
+      await call('browser_evaluate', {
+        tabId,
+        arg: childUrl,
+        script: `
+        document.querySelector('#frame-host')?.remove();
+        const host = document.createElement('div');
+        host.id = 'frame-host';
+        host.style.cssText = 'position:fixed;left:240px;top:80px;width:160px;height:100px;z-index:9999';
+        host.innerHTML = '<iframe style="width:100%;height:100%;border:0"></iframe><div class="cover" style="position:absolute;inset:0;background:white"></div>';
+        document.body.append(host);
+        const frame = host.querySelector('iframe');
+        await new Promise(resolve => { frame.onload = resolve; frame.src = arg; });
+      `,
+      });
+      const inner = (
+        await call('browser_find', { tabId, allFrames: true, selector: '#inner-scroll' })
+      ).elements[0];
+      expect(inner).toBeDefined();
+      const blockedWheel = await tool('browser_scroll', {
+        tabId,
+        ref: inner.ref,
+        direction: 'down',
+      });
+      expect(blockedWheel.isError).toBe(true);
+      await call('browser_evaluate', {
+        tabId,
+        script: "document.querySelector('#frame-host .cover').remove()",
+      });
+      const moved = await call('browser_scroll', { tabId, ref: inner.ref, direction: 'down' });
+      expect(moved.scrollTop).toBeGreaterThan(0);
+    }
+
+    // 7. browser_network captures method/requestId/onlyErrors/resourceTypes and refuses body by default.
+    await call('browser_network', { tabId, action: 'start' });
+    await call('browser_console', { tabId, action: 'start' });
+    await call('browser_evaluate', {
+      tabId,
+      script: 'await fetch("/missing-endpoint").catch(() => {});',
+    });
+    const errs = await call('browser_network', {
+      tabId,
+      action: 'read',
+      onlyErrors: true,
+      resourceTypes: ['Fetch'],
+    });
+    expect(errs.entries.length).toBeGreaterThanOrEqual(1);
+    expect(errs.entries[0].requestId).toEqual(expect.any(String));
+    const bodyDenied = await tool('browser_network', {
+      tabId,
+      action: 'body',
+      requestId: errs.entries[0].requestId,
+    });
+    expect(bodyDenied.isError).toBe(true);
+    // browser_console stays log-only unless host opts in to Runtime.enable.
+    const runtimeDenied = await tool('browser_console', {
+      tabId,
+      action: 'start',
+      includeRuntime: true,
+    });
+    expect(runtimeDenied.isError).toBe(true);
+    const logs = await call('browser_console', { tabId, action: 'read' });
+    expect(logs.runtimeEnabled).toBe(false);
+  } finally {
+    await client.close();
+    await server.close();
+    await site.stop();
+  }
+});

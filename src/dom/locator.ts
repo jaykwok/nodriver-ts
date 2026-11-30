@@ -2,11 +2,11 @@ import type { Frame } from '../page/frames.ts';
 import {
   batchEvaluateIsolatedChunks,
   batchProbeFilterChunks,
-  isElementVisible,
   type Element,
   type SetCheckedResult,
   type TypeOptions,
 } from './element.ts';
+import { isElementVisible } from './predicates.ts';
 import type { QueryOptions, Selector } from './query.ts';
 import { InputActionError, type InputOptions, type InputReport } from '../input/behavior.ts';
 import { EvaluationError, StaleElementError } from '../errors.ts';
@@ -204,7 +204,10 @@ export class Locator {
                 const probe = results[j]!;
                 // A vanished item cannot affect matches already decided ahead of it; only
                 // re-query when a stale item could still occupy or precede the needed match.
-                if (!probe.ok) throw new StaleElementError('Element was removed from its document');
+                if (!probe.ok)
+                  throw new StaleElementError('Element was removed from its document', {
+                    reason: 'node-detached',
+                  });
                 if (hasText !== undefined && !matchesText(probe.value.text ?? '', hasText))
                   continue;
                 if (visible !== undefined && probe.value.visible !== visible) continue;
@@ -334,7 +337,10 @@ export class Locator {
           if (!matches.length) return true;
           const { anyVisible, sawStale } = await this.hasVisibleMatch(matches, attempt);
           if (anyVisible) return undefined;
-          if (sawStale) throw new StaleElementError('Element was removed from its document');
+          if (sawStale)
+            throw new StaleElementError('Element was removed from its document', {
+              reason: 'node-detached',
+            });
           return true;
         } catch (error) {
           if (this.pending(frame, error)) return undefined;
@@ -394,6 +400,9 @@ export class Locator {
   }
   setChecked(checked: boolean, options: InputOptions = {}): Promise<SetCheckedResult> {
     return this.act('setChecked', options, (element, o) => element.setChecked(checked, o));
+  }
+  select(values: string | string[], options: InputOptions = {}): Promise<string[]> {
+    return this.act('select', options, (element, o) => element.select(values, o));
   }
   text(options: WaitOptions = {}): Promise<string> {
     return this.act('text', options, (element, o) => element.text(o));

@@ -7,7 +7,7 @@ export const STATE_NAME_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/;
 export const LEASE_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export type CredentialEntry = readonly [digest: Buffer, principal: string];
+type CredentialEntry = readonly [digest: Buffer, principal: string];
 
 /** Fixed-length SHA-256 digest of a secret so constant-time comparison never leaks token length. */
 export function digestSecret(value: string): Buffer {

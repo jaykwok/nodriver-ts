@@ -10,7 +10,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Browser } from '../../src/index.ts';
@@ -76,7 +76,7 @@ for (const mode of ['websocket', 'pipe'] as const) {
     try {
       await client.connect(transport);
       const { tools } = await client.listTools();
-      expect(tools.length).toBe(26);
+      expect(tools.length).toBe(28);
       expect(tools.some((t) => t.name === 'browser_snapshot')).toBe(true);
       expect(tools.find((t) => t.name === 'browser_click')!.annotations?.readOnlyHint).toBe(false);
       expect(await call(client, 'browser_tabs')).toMatchObject({ connected: false, tabs: [] });
@@ -271,7 +271,10 @@ test('MCP embedding: no Runtime.enable on wire; disconnect cleans owned profile'
 });
 
 test('MCP disconnect leaves externally connected Chrome and its tabs alive', async () => {
-  await using owner = await Browser.launch({ headless: process.env.NODRIVER_HEADFUL !== '1' });
+  await using owner = await Browser.launch({
+    headless: process.env.NODRIVER_HEADFUL !== '1',
+    transport: 'websocket',
+  });
   const server = createBrowserMcpServer({ connect: { endpoint: owner.endpoint! } });
   const client = new Client(
     { name: 'external-test', version: '1' },
@@ -281,11 +284,13 @@ test('MCP disconnect leaves externally connected Chrome and its tabs alive', asy
   try {
     await server.connect(b);
     await client.connect(a);
+    const existing = new Set(owner.tabs.map((t) => t.id));
     const { tabId } = await call<TabInfo>(client, 'browser_open', {});
+    expect(tabId).toBe('t1');
     await client.close();
     await server.close();
     expect(owner.closed).toBe(false);
-    const tab = owner.tabs.find((t) => t.id === tabId)!;
+    const tab = owner.tabs.find((t) => !existing.has(t.id))!;
     expect(await tab.evaluate('2+2')).toBe(4);
   } finally {
     await client.close();

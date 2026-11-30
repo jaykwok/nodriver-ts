@@ -2,9 +2,14 @@ import type { ClearSiteDataResult } from './browser/context.ts';
 export class NodriverError extends Error {
   override name = 'NodriverError';
 }
-/** A person is operating this lease's browser; other tools wait until browser_handoff_wait ends. */
+/** A person is operating this lease's browser; other tools fail immediately until browser_handoff_wait ends. */
 export class HandoffActiveError extends NodriverError {
   override name = 'HandoffActiveError';
+  readonly handoffId?: string;
+  constructor(message?: string, options?: ErrorOptions & { handoffId?: string }) {
+    super(message, options);
+    this.handoffId = options?.handoffId;
+  }
 }
 export class TimeoutError extends NodriverError {
   override name = 'TimeoutError';
@@ -98,6 +103,20 @@ export class ProtocolError extends NodriverError {
 }
 export class EvaluationError extends NodriverError {
   override name = 'EvaluationError';
+}
+/** A CDP command was rejected pre-wire by a `beforeSend` policy guard. */
+export class CommandBlockedError extends NodriverError {
+  override name = 'CommandBlockedError';
+  readonly method: string;
+  readonly sessionId?: string;
+  constructor(method: string, sessionId?: string, message?: string) {
+    super(
+      message ??
+        `CDP command blocked by policy: ${method}${sessionId ? ` [session ${sessionId}]` : ''}`,
+    );
+    this.method = method;
+    this.sessionId = sessionId;
+  }
 }
 /**
  * clearSiteData() stopped after it started changing pages or data: by timeout, signal, a failed

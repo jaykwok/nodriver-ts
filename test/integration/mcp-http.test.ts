@@ -13,7 +13,7 @@ import { startBrowserMcpHttpServer, type BrowserMcpHttpServer } from '../../src/
 import { BrowserSessionManager, createBrowserMcpServer } from '../../src/mcp/server.ts';
 import { Browser } from '../../src/index.ts';
 import { BrowserProcess } from '../../src/browser/launcher.ts';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -92,7 +92,7 @@ for (const version of ['2026-07-28'])
         const connected = await clientFor(server, id, version);
         client = connected.client;
         expect(client.getNegotiatedProtocolVersion()).toBe(version);
-        expect((await client.listTools()).tools.length).toBe(26);
+        expect((await client.listTools()).tools.length).toBe(28);
         expect((await client.listResources()).resources.map((r) => r.uri)).toEqual([
           'browser://state',
           'browser://events',
@@ -550,7 +550,10 @@ test('manager persistent/external ownership and crash invalidation', async () =>
     await persistent.close();
     await removeTree(profile);
   }
-  const owner = await Browser.launch({ headless: process.env.NODRIVER_HEADFUL !== '1' });
+  const owner = await Browser.launch({
+    headless: process.env.NODRIVER_HEADFUL !== '1',
+    transport: 'websocket',
+  });
   const external = new BrowserSessionManager({ connect: { endpoint: owner.endpoint! } });
   try {
     const id = external.create('owner').id,

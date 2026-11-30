@@ -39,7 +39,7 @@ test('built compatibility exports negotiate both 2025 revisions on HTTP and stdi
         try {
           await client.connect(transport);
           assert.equal(client.getNegotiatedProtocolVersion(), revision);
-          assert.equal((await client.listTools()).tools.length, 26);
+          assert.equal((await client.listTools()).tools.length, 28);
           assert.equal(
             (await client.callTool({ name: 'browser_tabs' })).structuredContent.connected,
             false,

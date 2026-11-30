@@ -6,6 +6,7 @@ import { PresentationLease, type PresentationScreencastOptions } from '../page/p
 import type { EventParams } from '../protocol/connection.ts';
 import { abortReason, delay } from '../utils.ts';
 import { digestSecret, isJsonContentType, jsonError, matchesDigest, positiveMs } from './auth.ts';
+import { cancellableBody } from './body.ts';
 
 export interface RemoteHandoffAudit {
   event: 'started' | 'connected' | 'ended';
@@ -32,7 +33,7 @@ export interface RemoteHandoffOptions {
 }
 export type HandoffEndReason =
   'condition' | 'completed' | 'cancelled' | 'expired' | 'tab-closed' | 'released';
-export interface ResumeCondition {
+interface ResumeCondition {
   /** The whole URL of the main frame; `*` matches any characters. */
   url?: string;
   /** CSS selector that must match in the main frame. */
@@ -40,7 +41,7 @@ export interface ResumeCondition {
   /** Milliseconds from the start until the handoff expires. */
   timeout: number;
 }
-export interface HandoffStatus {
+interface HandoffStatus {
   handoffId: string;
   tabId: string;
   state: 'active' | 'ended';
@@ -98,7 +99,7 @@ const InputEvent = z.discriminatedUnion('kind', [
       .max(64 * 1024),
   }),
 ]);
-export type HandoffInput = z.output<typeof InputEvent>;
+type HandoffInput = z.output<typeof InputEvent>;
 type FrameMetadata = EventParams<'Page.screencastFrame'>['metadata'];
 
 /** `*` spans any characters. Literal parts are found left to right, never by backtracking. */
@@ -184,8 +185,10 @@ class FrameChannel {
   }
 }
 
-export interface RemoteHandoffInit {
+interface RemoteHandoffInit {
   tab: Tab;
+  /** Public MCP tab identifier reported in `status()`, e.g. `"t1"`. Defaults to `tab.id`. */
+  displayTabId?: string;
   principal: string;
   leaseId: string;
   options: RemoteHandoffOptions;
@@ -269,7 +272,7 @@ export class RemoteHandoff {
         handoffId: this.id,
         principal: this.principal,
         leaseId: this.leaseId,
-        tabId: this.tab.id,
+        tabId: this.init.displayTabId ?? this.tab.id,
         time: Date.now(),
         ...extra,
       });
@@ -302,7 +305,7 @@ export class RemoteHandoff {
   status(): HandoffStatus {
     return {
       handoffId: this.id,
-      tabId: this.tab.id,
+      tabId: this.init.displayTabId ?? this.tab.id,
       state: this.reason ? 'ended' : 'active',
       expiresAt: this.expiresAt,
       connected: this.connected,
@@ -578,7 +581,27 @@ export async function handoffResponse(
   }
   if (asset !== 'input') return unknown();
   if (!isJsonContentType(request)) return refused(415, 'Use application/json');
-  const read = await readRequestBody(request, MAX_INPUT_BYTES);
+  const readAbort = new AbortController();
+  const readTimer = setTimeout(
+    () => readAbort.abort(new Error('Input body deadline exceeded')),
+    INPUT_TIMEOUT,
+  );
+  let read: Awaited<ReturnType<typeof readRequestBody>>;
+  try {
+    const signal = AbortSignal.any([request.signal, readAbort.signal]);
+    const boundedReq = new Request(request.url, {
+      method: 'POST',
+      headers: request.headers,
+      body: cancellableBody(request.body, signal),
+      signal,
+      duplex: 'half',
+    } as RequestInit);
+    read = await readRequestBody(boundedReq, MAX_INPUT_BYTES);
+  } catch {
+    return refused(400, 'Invalid input');
+  } finally {
+    clearTimeout(readTimer);
+  }
   if (read.tooLarge) return refused(413, 'Input too large');
   let body: unknown;
   try {

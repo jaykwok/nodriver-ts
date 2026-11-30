@@ -180,20 +180,20 @@ export async function getNodeEventListeners(
       typeFilter.add(t);
     }
   }
-  if (
-    'objectId' in target &&
-    'backendNodeId' in target &&
-    target.objectId !== undefined &&
-    target.backendNodeId !== undefined
-  )
+  if (!target || typeof target !== 'object')
+    throw new TypeError('target must be an object with objectId or backendNodeId');
+  const hasObjectId = 'objectId' in target && target.objectId !== undefined;
+  const hasBackendNodeId = 'backendNodeId' in target && target.backendNodeId !== undefined;
+  if (hasObjectId && hasBackendNodeId)
     throw new TypeError('Specify either objectId or backendNodeId, not both');
   if (options.world && options.executionContextId !== undefined)
     throw new TypeError('Specify either world or executionContextId, not both');
   const queryParams = { depth: options.depth, pierce: options.pierce };
   const step = budget(options, 'getNodeEventListeners');
 
-  if ('objectId' in target) {
-    if (!target.objectId) throw new TypeError('objectId must be a non-empty string');
+  if (hasObjectId) {
+    if (typeof target.objectId !== 'string' || !target.objectId)
+      throw new TypeError('objectId must be a non-empty string');
     const mode = options.releaseHandles ?? 'each';
     return queryByObjectId(
       session,
@@ -206,8 +206,8 @@ export async function getNodeEventListeners(
     );
   }
 
-  const backendNodeId = target.backendNodeId;
-  if (!Number.isInteger(backendNodeId) || backendNodeId <= 0)
+  const backendNodeId = 'backendNodeId' in target ? target.backendNodeId : undefined;
+  if (typeof backendNodeId !== 'number' || !Number.isInteger(backendNodeId) || backendNodeId <= 0)
     throw new RangeError('backendNodeId must be a positive integer');
 
   const resolveAndQuery = async (

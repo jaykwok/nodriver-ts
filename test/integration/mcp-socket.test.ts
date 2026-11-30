@@ -54,7 +54,7 @@ for (const version of ['2026-07-28']) {
       const first = await clientFor(server, version);
       current = first.client;
       expect(current.getNegotiatedProtocolVersion()).toBe(version);
-      expect((await current.listTools()).tools).toHaveLength(26);
+      expect((await current.listTools()).tools).toHaveLength(28);
       expect(server.manager.stats().browsers).toBe(0);
       const { tabId } = await call(current, 'browser_open', { url: fixture.base + '/mcp' });
       const found = await call(current, 'browser_find', { tabId, selector: '#name' });

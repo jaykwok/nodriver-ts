@@ -10,7 +10,12 @@ import { NO_REPLY, ScriptedChrome } from '../../src/testing/index.ts';
 test('launch failure reports exited child, PID and bounded stderr, including detached discard status', async () => {
   for (const detached of [false, true]) {
     await assert.rejects(
-      Browser.launch({ executablePath: process.execPath, detached, timeout: 3000 }),
+      Browser.launch({
+        executablePath: process.execPath,
+        transport: 'websocket',
+        detached,
+        timeout: 3000,
+      }),
       (error) => {
         const info = getStartupDiagnostics(error)!;
         assert.equal(info.stage, 'port-file');
@@ -26,6 +31,22 @@ test('launch failure reports exited child, PID and bounded stderr, including det
       },
     );
   }
+});
+
+test('default non-detached launch uses pipe transport and retains child diagnostics on early exit', async () => {
+  await assert.rejects(
+    Browser.launch({ executablePath: process.execPath, timeout: 3000 }),
+    (error) => {
+      const info = getStartupDiagnostics(error)!;
+      assert.notEqual(info.stage, 'port-file');
+      assert.ok(info.process!.pid! > 0);
+      assert.equal(info.process!.exited, true);
+      assert.notEqual(info.process!.exitCode, null);
+      assert.equal(info.process!.stderrStatus, 'captured');
+      assert.match(info.process!.stderr, /bad option|unknown option/i);
+      return true;
+    },
+  );
 });
 
 test('executable lookup failure identifies process launch without inventing a PID', async () => {

@@ -125,6 +125,7 @@ export class XvfbSession {
       await writeFile(join(directory, 'client'), xauthRecord(number, cookie), { mode: 0o600 });
       const session = new XvfbSession(started, directory, number, exited);
       if (options.bound !== false) session.bind();
+      else started.unref();
       return session;
     } catch (error) {
       if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) {

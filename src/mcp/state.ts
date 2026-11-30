@@ -68,7 +68,10 @@ export async function readState(
       await file.close();
     }
   } catch (cause) {
-    // A missing name looks the same whoever else saved it; file system errors name host paths.
+    // A missing name looks the same whoever else saved it; file system and JSON parse errors must
+    // never echo host paths or raw state file contents (cookies/tokens) into error messages.
+    if (cause instanceof SyntaxError)
+      throw new Error(`Cannot read saved state ${name}: corrupted state file`);
     const code = (cause as NodeJS.ErrnoException | undefined)?.code;
     if (code === 'ENOENT') throw new Error(`No saved state named ${name}`, { cause });
     if (typeof code === 'string') throw new Error(`Cannot read saved state ${name}`, { cause });

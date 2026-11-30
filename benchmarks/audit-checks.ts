@@ -331,7 +331,7 @@ export function checkAudit(evidence: AuditEvidence) {
         );
         const env =
           context === 'document' ? sample.environment : sample.workers?.[context]?.environment;
-        for (const request of requests)
+        for (const request of requests) {
           check(
             request.headers?.['user-agent'] === env?.userAgent?.value,
             id,
@@ -339,6 +339,46 @@ export function checkAudit(evidence: AuditEvidence) {
             'headers',
             `${context} HTTP UA differs from its navigator`,
           );
+          const secChUa = request.headers?.['sec-ch-ua'];
+          if (typeof secChUa === 'string') {
+            if (masked) {
+              check(
+                !secChUa.includes('HeadlessChrome'),
+                id,
+                phase,
+                'headers',
+                `${context} HTTP Sec-CH-UA still exposes HeadlessChrome under maskHeadless`,
+              );
+            }
+            const lowEntropy = env?.clientHints?.lowEntropy;
+            if (env?.clientHints?.status === 'observed' && Array.isArray(lowEntropy?.brands)) {
+              check(
+                lowEntropy.brands.every(
+                  (b: { brand?: string; version?: string }) =>
+                    typeof b?.brand === 'string' && secChUa.includes(b.brand),
+                ),
+                id,
+                phase,
+                'headers',
+                `${context} HTTP Sec-CH-UA brands differ from navigator.userAgentData`,
+              );
+            }
+            const secChMobile = request.headers?.['sec-ch-ua-mobile'];
+            if (
+              typeof secChMobile === 'string' &&
+              env?.clientHints?.status === 'observed' &&
+              typeof lowEntropy?.mobile === 'boolean'
+            ) {
+              check(
+                secChMobile === (lowEntropy.mobile ? '?1' : '?0'),
+                id,
+                phase,
+                'headers',
+                `${context} HTTP Sec-CH-UA-Mobile differs from navigator.userAgentData.mobile`,
+              );
+            }
+          }
+        }
       }
     }
   }

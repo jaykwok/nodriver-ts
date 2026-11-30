@@ -68,6 +68,56 @@ export interface KeyboardTypeOptions extends InputOptions {
    */
   keyDelay?: [number, number] | KeyDelayFn;
 }
+export interface MouseWheelNotchContext {
+  /** Horizontal scroll delta dispatched by this wheel packet. */
+  readonly deltaX: number;
+  /** Vertical scroll delta dispatched by this wheel packet. */
+  readonly deltaY: number;
+  /** Number of planned wheel packets remaining after this one (`0` on the last packet). */
+  readonly remaining: number;
+  /** Remaining planned horizontal distance after this packet (`0` on the last packet). */
+  readonly remainingX: number;
+  /** Remaining planned vertical distance after this packet (`0` on the last packet). */
+  readonly remainingY: number;
+  /**
+   * Runs this notch boundary's planned inter-notch pause inside `onNotch` (for example after
+   * initial scroll readback and right before re-verifying boundaries or overlays for the next
+   * notch), through `InputAction.pace()` and counted in `InputReport.plannedMs`:
+   *
+   * - Timing baseline: `action.pace()` counts from when the previous wheel command was sent (or
+   *   the planned end of the previous delay), so readback time inside `onNotch` is subtracted
+   *   rather than stacked on top of the pause.
+   * - With no `ms` argument: consumes this boundary's planned pause at most once (a second no-arg
+   *   call within the same `onNotch` is a no-op; on the last notch where `remaining === 0`, or in
+   *   `instant` mode, it resolves immediately with `0 ms`).
+   * - With an explicit `ms` argument: validates `ms` (`RangeError` on negative, `NaN`, `Infinity`
+   *   or `> MAX_TIMEOUT`), marks this boundary's automatic post-`onNotch` pause as consumed, and
+   *   paces `ms` milliseconds (clamped by `until` when set).
+   * - Once `pace()` is called in `onNotch`, `wheel()` skips the automatic post-callback pause for
+   *   that notch.
+   */
+  pace(ms?: number): Promise<void>;
+}
+export interface MouseWheelOptions extends InputOptions {
+  /**
+   * Awaited after each dispatched `mouseWheel` packet is acknowledged, before pacing into the next
+   * packet. `index` is zero-based within this `wheel()` call, and `context` exposes the packet's
+   * deltas, remaining notch count/distances and `pace(ms?)`.
+   *
+   * Return `false` (or resolve to `false`)—either before or after `await context.pace()`—to stop
+   * scrolling cleanly after the completed notch: remaining packets and any unconsumed delay are
+   * skipped, and `wheel()` resolves with `status: 'completed'`.
+   *
+   * Counts against the action's deadline and signal (and respects `until`). Throwing stops
+   * scrolling with `InputActionError` without replaying the packet.
+   */
+  onNotch?: (
+    index: number,
+    context: MouseWheelNotchContext,
+  ) => void | boolean | Promise<void | boolean>;
+  /** @internal No packet is sent after this performance.now() time; the caller scrolls on. */
+  until?: number;
+}
 export interface ComposeOptions extends InputOptions, CompositionOptions {
   /**
    * false never sends Page.enable. Navigation then stops the action only if the Page domain is
@@ -151,11 +201,19 @@ export class Mouse {
   get position() {
     return { x: this.pointer.x, y: this.pointer.y, buttons: this.buttons };
   }
-  /** The point a move to (x, y) reports: on the pointer grid when the policy sets one. */
+  /** @internal Whether the pointer has an explicit or acknowledged viewport position. */
+  get placed(): boolean {
+    return this.pointer.placed;
+  }
+  /** @internal Forwards layout metrics so `'auto'` pointerGrid derives devicePixelRatio * zoom. */
+  noteLayoutMetrics(metrics?: Protocol.Page.GetLayoutMetricsResponse): void {
+    this.behavior.noteLayoutMetrics(metrics);
+  }
+  /** The point a move to (x, y) reports: on the pointer grid when active. */
   private snap(x: number, y: number): { x: number; y: number } {
     if (!Number.isFinite(x) || !Number.isFinite(y))
       throw new RangeError('Invalid pointer coordinates');
-    const grid = this.behavior.policy.pointerGrid;
+    const grid = this.behavior.activePointerGrid();
     if (!grid) return { x, y };
     const on = (value: number, phase = 0) =>
       phase + Math.round((value - phase) * grid.scale) / grid.scale;
@@ -165,17 +223,33 @@ export class Mouse {
   private at(point: { x: number; y: number }): boolean {
     return Math.hypot(point.x - this.pointer.x, point.y - this.pointer.y) < 0.01;
   }
-  /** Human mode starts from a random viewport point rather than the (0,0) corner. */
+  /** Human mode enters from a natural viewport edge (most often top browser chrome) rather than (0,0). */
   private async place(action: InputAction): Promise<void> {
     if (this.pointer.placed || this.behavior.policy.mode !== 'human') return;
     this.pointer.placed = true;
     const metrics = await action.send(this.session, 'Page.getLayoutMetrics');
+    this.noteLayoutMetrics(metrics);
     const v = metrics?.cssVisualViewport;
     if (!v?.clientWidth || !v.clientHeight) return;
-    const start = this.snap(
-      v.clientWidth * (0.15 + 0.7 * this.behavior.random()),
-      v.clientHeight * (0.15 + 0.7 * this.behavior.random()),
-    );
+    const edge = this.behavior.random();
+    const along = 0.12 + 0.76 * this.behavior.random();
+    const inset = 1 + 3 * this.behavior.random();
+    let rawX: number;
+    let rawY: number;
+    if (edge < 0.55) {
+      rawX = v.clientWidth * along;
+      rawY = Math.min(v.clientHeight - 1, inset);
+    } else if (edge < 0.78) {
+      rawX = Math.min(v.clientWidth - 1, inset);
+      rawY = v.clientHeight * along;
+    } else if (edge < 0.93) {
+      rawX = Math.max(0, v.clientWidth - 1 - inset);
+      rawY = v.clientHeight * along;
+    } else {
+      rawX = v.clientWidth * along;
+      rawY = Math.max(0, v.clientHeight - 1 - inset);
+    }
+    const start = this.snap(rawX, rawY);
     this.pointer.x = start.x;
     this.pointer.y = start.y;
   }
@@ -189,7 +263,7 @@ export class Mouse {
    * sends nothing, as a device reports only motion.
    */
   private async sample(x: number, y: number, action: InputAction) {
-    if (this.behavior.policy.pointerGrid && this.at(this.snap(x, y))) return;
+    if (this.behavior.activePointerGrid() && this.at(this.snap(x, y))) return;
     await this.dispatch(x, y, action);
   }
   /** Sends a move to a snapped point without checking; dispatch() checks first. */
@@ -231,8 +305,9 @@ export class Mouse {
       return this.dispatch(x, y, action);
     }
     // Rejects invalid coordinates before any input.
-    const target = this.snap(x, y);
+    this.snap(x, y);
     await this.place(action);
+    const target = this.snap(x, y);
     const { policy } = this.behavior;
     const points = motionPlan(this.position, { x, y }, () => this.behavior.random(), {
       width,
@@ -243,8 +318,9 @@ export class Mouse {
         !this.buttons && policy.moveSteps === undefined && policy.moveDuration === undefined,
     });
     const skip = policy.lateMoves === 'skip' && !this.buttons;
+    const grid = this.behavior.activePointerGrid();
     let finalIndex = points.length - 1;
-    if (beforeFinalMove && policy.pointerGrid) {
+    if (beforeFinalMove && grid) {
       while (finalIndex > 0) {
         const previous = this.snap(points[finalIndex - 1]!.x, points[finalIndex - 1]!.y);
         if (Math.hypot(previous.x - target.x, previous.y - target.y) >= 0.01) break;
@@ -269,7 +345,7 @@ export class Mouse {
     await action.pace(this.behavior.range('pause'));
   }
   private nudgeX(x: number): number {
-    const grid = this.behavior.policy.pointerGrid;
+    const grid = this.behavior.activePointerGrid();
     return x + (grid ? 1 / grid.scale : 0.25);
   }
   /**
@@ -407,21 +483,49 @@ export class Mouse {
   ): Promise<InputReport> {
     return this.action('click', options, async (action) => {
       if (this.hold) throw new Error('Cannot click while a mouse button is held');
+      const button = options.button ?? 'left';
+      const totalClicks = options.clickCount ?? 1;
+      if (!Number.isInteger(totalClicks) || totalClicks < 1)
+        throw new RangeError('clickCount must be a positive integer');
       const target = this.snap(x, y);
       if (!options.skipMoveIfAtTarget || !this.pointer.placed || !this.at(target))
         await this.path(x, y, action, options.targetWidth);
-      const release = await this.press(action, options.button ?? 'left', options.clickCount ?? 1);
+      const human = this.behavior.policy.mode === 'human';
+      if (human && totalClicks > 1) {
+        for (let c = 1; c < totalClicks; c++) {
+          const priorRelease = await this.press(action, button, c);
+          let priorFailed = false;
+          try {
+            await action.pace(this.behavior.range('pressDelay'));
+          } catch (error) {
+            priorFailed = true;
+            throw error;
+          } finally {
+            await priorRelease.run(priorFailed);
+          }
+          await action.pace(35 + this.behavior.random() * 45);
+        }
+      }
+      const release = await this.press(action, button, totalClicks);
       let failed = false;
       try {
-        if (this.behavior.policy.mode === 'human') {
+        if (human) {
           const hold = this.behavior.range('pressDelay');
           await action.pace(hold / 2);
           if (this.behavior.random() < 0.18) {
-            const angle = this.behavior.random() * Math.PI * 2;
-            const slip = this.snap(
-              this.pointer.x + Math.cos(angle),
-              this.pointer.y + Math.sin(angle),
-            );
+            const step = 1 / (this.behavior.activePointerGrid()?.scale ?? 1);
+            const dirs: ReadonlyArray<readonly [number, number]> = [
+              [1, 0],
+              [-1, 0],
+              [0, 1],
+              [0, -1],
+              [1, 1],
+              [-1, 1],
+              [-1, -1],
+              [1, -1],
+            ];
+            const [dx, dy] = dirs[Math.floor(this.behavior.random() * dirs.length)]!;
+            const slip = this.snap(this.pointer.x + dx * step, this.pointer.y + dy * step);
             if (
               !this.at(slip) &&
               (!options.beforeSlip || (await action.waitFor(options.beforeSlip(slip.x, slip.y))))
@@ -443,39 +547,61 @@ export class Mouse {
       }
     });
   }
-  wheel(
-    deltaX: number,
-    deltaY: number,
-    options: InputOptions & {
-      /** @internal No packet is sent after this performance.now() time; the caller scrolls on. */
-      until?: number;
-    } = {},
-  ): Promise<InputReport> {
+  wheel(deltaX: number, deltaY: number, options: MouseWheelOptions = {}): Promise<InputReport> {
+    if (options.onNotch !== undefined && typeof options.onNotch !== 'function')
+      throw new TypeError('onNotch must be a function');
     return this.action('scroll', options, async (action) => {
       if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY))
         throw new RangeError('Invalid scroll delta');
       await this.place(action);
+      const { until = Infinity, onNotch } = options;
       const human = this.behavior.policy.mode === 'human';
       const { wheelProfile: profile, wheelNotch: notch, scrollSteps } = this.behavior.policy;
-      const packets = !human
-        ? [{ deltaX, deltaY, delay: 0 }]
-        : notch !== undefined
+      let packets: Iterable<{ deltaX: number; deltaY: number; delay: number }>;
+      let total: number;
+      let totalX: number;
+      let totalY: number;
+      if (notch !== undefined && (human || onNotch)) {
+        const nx = Math.round(Math.abs(deltaX) / notch);
+        const ny = Math.round(Math.abs(deltaY) / notch);
+        total = nx + ny;
+        if (!Number.isSafeInteger(total)) throw new RangeError('Too many wheel notches');
+        packets = human
           ? notchPlan(deltaX, deltaY, notch)
-          : scrollPlan(
-              deltaX,
-              deltaY,
-              scrollSteps !== undefined
-                ? this.behavior.range('scrollSteps')
-                : Math.max(
-                    1,
-                    Math.min(
-                      120,
-                      Math.ceil(Math.hypot(deltaX, deltaY) / (profile === 'wheel' ? 100 : 18)),
-                    ),
-                  ),
-              profile,
-            );
-      const { until = Infinity } = options;
+          : (function* () {
+              for (const packet of notchPlan(deltaX, deltaY, notch))
+                yield { deltaX: packet.deltaX, deltaY: packet.deltaY, delay: 0 };
+            })();
+        totalX = nx * Math.sign(deltaX) * notch || 0;
+        totalY = ny * Math.sign(deltaY) * notch || 0;
+      } else if (!human) {
+        packets = [{ deltaX, deltaY, delay: 0 }];
+        total = 1;
+        totalX = deltaX;
+        totalY = deltaY;
+      } else {
+        const planned = scrollPlan(
+          deltaX,
+          deltaY,
+          scrollSteps !== undefined
+            ? this.behavior.range('scrollSteps')
+            : Math.max(
+                1,
+                Math.min(
+                  120,
+                  Math.ceil(Math.hypot(deltaX, deltaY) / (profile === 'wheel' ? 100 : 18)),
+                ),
+              ),
+          profile,
+        );
+        packets = planned;
+        total = planned.length;
+        totalX = deltaX;
+        totalY = deltaY;
+      }
+      let index = 0;
+      let sentX = 0;
+      let sentY = 0;
       for (const packet of packets) {
         if (performance.now() >= until) break;
         const point = this.snap(this.pointer.x, this.pointer.y);
@@ -491,7 +617,56 @@ export class Mouse {
           modifiers: this.behavior.modifiers,
         });
         action.record('wheel', point);
-        if (human) await action.pace(packet.delay + this.behavior.range('pause'), until);
+        sentX += packet.deltaX;
+        sentY += packet.deltaY;
+        const remaining = Math.max(0, total - index - 1);
+        const remainingX = remaining === 0 ? 0 : totalX - sentX;
+        const remainingY = remaining === 0 ? 0 : totalY - sentY;
+        const pauseNotch = async () => {
+          if (!human) return;
+          await action.pace(packet.delay + this.behavior.range('pause'), until);
+        };
+        if (onNotch) {
+          let autoConsumed = false;
+          let active = true;
+          const context: MouseWheelNotchContext = {
+            deltaX: packet.deltaX,
+            deltaY: packet.deltaY,
+            remaining,
+            remainingX,
+            remainingY,
+            pace: async (ms?: number) => {
+              if (!active) throw new Error('Notch callback has already completed');
+              action.step();
+              if (ms !== undefined) {
+                const duration = timeoutValue(ms, 'pace');
+                autoConsumed = true;
+                await action.pace(duration, until);
+                return;
+              }
+              if (autoConsumed) return;
+              autoConsumed = true;
+              if (remaining === 0) return;
+              await pauseNotch();
+            },
+          };
+          let proceed: void | boolean;
+          try {
+            proceed = await action.waitFor(
+              Promise.resolve().then(() => {
+                action.step();
+                return onNotch(index, context);
+              }),
+            );
+          } finally {
+            active = false;
+          }
+          if (proceed === false) break;
+          if (!autoConsumed && remaining > 0) await pauseNotch();
+        } else if (human && remaining > 0) {
+          await pauseNotch();
+        }
+        index++;
       }
     });
   }
@@ -509,14 +684,28 @@ export class Mouse {
       const release = await this.press(action, 'left');
       let failed = false;
       try {
-        for (let i = 1; i <= steps; i++) {
-          await this.sample(
-            from.x + ((to.x - from.x) * i) / steps,
-            from.y + ((to.y - from.y) * i) / steps,
-            action,
-          );
-          if (this.behavior.policy.mode === 'human')
-            await action.pace(this.behavior.range('pause') + 10);
+        if (this.behavior.policy.mode === 'human') {
+          const { policy } = this.behavior;
+          const points = motionPlan(from, to, () => this.behavior.random(), {
+            steps,
+            duration:
+              policy.moveDuration !== undefined ? this.behavior.range('moveDuration') : undefined,
+            overshoot: false,
+          });
+          action.startPlan();
+          for (const point of points) {
+            await action.pace(point.delay);
+            await this.sample(point.x, point.y, action);
+          }
+          await action.pace(this.behavior.range('pause'));
+        } else {
+          for (let i = 1; i <= steps; i++) {
+            await this.sample(
+              from.x + ((to.x - from.x) * i) / steps,
+              from.y + ((to.y - from.y) * i) / steps,
+              action,
+            );
+          }
         }
       } catch (error) {
         failed = true;
@@ -867,7 +1056,7 @@ export class Keyboard {
           ...this.event('char', hold),
           autoRepeat: !!repeat,
           text,
-          unmodifiedText: text,
+          unmodifiedText: definition.text,
         });
       }
       return release;

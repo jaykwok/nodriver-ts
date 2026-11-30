@@ -39,7 +39,7 @@ const popup = await page.waitForPopup(); // human
 
 ## 参数
 
-时间单位为毫秒，各 range 为最小/最大值：步数 1–120，时间 0–3000，`targetInset`（目标可见区域每条边排除的比例）0–0.45。`presentationRecovery` 为 10–60000 ms 或 `false`，见[不绘制帧的页面](#不绘制帧的页面)。`wheelNotch`（1–1000 px）和 `pointerGrid` 没有默认值，说明见[下文](#human-动作规划)：`wheelNotch` 要求 `wheelProfile: 'wheel'`，且不能与 `scrollSteps` 同时使用；`pointerGrid.scale` 为 0.25–20。省略的策略参数以及设为 `undefined` 的参数恢复默认值，种子除外。未指定种子时，Tab 的输入行为创建时用 Node crypto 生成一个，之后的动作、模式切换和不带种子的 configure 都沿用它。显式传入种子（即使与当前相同）会重启该行为实例的随机序列，不影响其他标签页。动作执行期间不能修改策略；策略也不会制造错字、额外提交或随机业务动作。
+时间单位为毫秒，各 range 为最小/最大值：步数 1–120，时间 0–3000，`targetInset`（目标可见区域每条边排除的比例）0–0.45。`presentationRecovery` 为 10–60000 ms 或 `false`，见[不绘制帧的页面](#不绘制帧的页面)。`wheelNotch`（1–1000 px）没有默认值（`wheelNotch` 要求 `wheelProfile: 'wheel'`，且不能与 `scrollSteps` 同时使用），`pointerGrid` 接受 `'auto'`、`false` 或 `{ scale, phase? }`（`scale` 为 0.25–20；`human` 模式默认 `'auto'`，`instant` 模式默认关闭），两者说明均见[下文](#human-动作规划)。省略的策略参数以及设为 `undefined` 的参数恢复默认值，种子除外。未指定种子时，Tab 的输入行为创建时用 Node crypto 生成一个，之后的动作、模式切换和不带种子的 configure 都沿用它。显式传入种子（即使与当前相同）会重启该行为实例的随机序列，不影响其他标签页。动作执行期间不能修改策略；策略也不会制造错字、额外提交或随机业务动作。
 
 省略 `moveDuration`、`moveSteps` 或 `scrollSteps` 表示自动规划，见[下文](#human-动作规划)；显式配置的范围会取代它。MCP 工具 `browser_input_policy` 接受相同的字段。
 
@@ -49,26 +49,26 @@ const popup = await page.waitForPopup(); // human
 
 human 输入在 Node 侧规划，页面中不运行任何代码来产生它。
 
-- **路径**：三次贝塞尔曲线，采用最小加加速度（minimum-jerk）进度，叠加首尾渐弱的 8–12 Hz 微颤。起点和终点都在视口内的路径不会越过视口的上边缘和左边缘。
-- **耗时**：`70 + 90 * log2(1 + 距离 / targetWidth)` 毫秒，上限 1800 ms，按每秒约 120 个点规划。`click()` 以元素盒较短的一边作为 `targetWidth`；`hover()`、`mouse.move()` 以及 `drag()` 移向起点的过程使用 24 px。显式的 `moveDuration` 或 `moveSteps` 会取代规划的耗时或点数。按住按键后，`drag()` 按其 `steps` 等分直线移动，每步之后等待 `pause` 加 10 ms。
+- **路径**：三次贝塞尔曲线，采用最小加加速度（minimum-jerk）进度，叠加首尾渐弱的双谐波运动微颤（8–12 Hz 主频 + 18–26 Hz 次级微颤），并在自动定时路径上加入非均匀采样节奏抖动。起点和终点都在视口内的路径不会越过视口的上边缘和左边缘。
+- **耗时**：`70 + 90 * log2(1 + 距离 / targetWidth)` 毫秒，上限 1800 ms，按每秒约 120 个点规划。`click()` 以元素盒较短的一边作为 `targetWidth`；`hover()`、`mouse.move()` 以及 `drag()` 移向起点的过程使用 24 px。显式的 `moveDuration` 或 `moveSteps` 会取代规划的耗时或点数。按住按键后，`drag()` 在 human 模式下沿曲线贝塞尔轨迹移动（无过冲），在 `instant` 模式下按 `steps` 等分直线移动。
 - **过冲**：超过 350 px 的移动有四分之一的概率过冲 4–12 px，并追加 3–5 个修正点，因此可能超过 1800 ms。按住鼠标按键时，或显式设置了 `moveDuration` 或 `moveSteps` 时，不会过冲。
 - **计时**：每个点在上一个点发出后（第一个点自路径开始起）经过其规划的延迟时到期，等待 Chrome 回复所花的时间计入该延迟。停顿、按住时长、按键间隔和滚轮事件间隔也同样计算，因此只有回复慢于延迟时才会增加耗时。宿主的计时器精度可能拉长较短的等待；Windows 上常为约 16 ms，实际采样率会因此降低。
 - **过时采样点**：回复慢于采样间隔时（例如在后台窗口中），路径默认仍发送每个采样点，耗时超过规划。设置 `lateMoves: 'skip'` 后，下一个采样点也已到期时，当前采样点会被丢弃，指针因此保持在规划的时间线上。路径的最后一个点总会发送；按住按钮时的移动（例如 `drag()` 的移动）、按下、按键和滚轮事件也总会发送。`report.skippedMoves` 统计被丢弃的采样点。
-- **指针网格**：实体鼠标以整设备像素报告位置。`pointerGrid: { scale, phase }` 把每个指针坐标放到该网格上：取 `1 / scale` CSS 像素的整数倍，再偏移 `phase`（`{ x, y }`，单位为 CSS 像素，默认 0）。`scale` 是每 CSS 像素对应的设备像素数，即包含页面缩放的 `devicePixelRatio`；相位取决于视口在屏幕上的位置。两者都随机器和窗口而定，因此没有默认值。移动、按下、释放和滚轮事件都使用对齐后的位置，`guard` 收到的也是该位置；不会移动指针的规划采样点不发送。
+- **指针网格**：实体鼠标以整设备像素报告位置。`human` 模式下 `pointerGrid` 默认为 `'auto'`，直接复用落位、布局检查或快照已获得的 `Page.getLayoutMetrics` 结果自动推导 `scale`（含页面缩放的 `devicePixelRatio`），零额外 CDP 往返；传 `pointerGrid: false` 可关闭量化，传 `pointerGrid: { scale, phase? }` 则显式指定网格（取 `1 / scale` CSS 像素的整数倍，再偏移 `phase`，默认 0）。移动、按下、释放和滚轮事件都使用对齐后的位置，`guard` 收到的也是该位置；不会移动指针的规划采样点不发送。
 - **落点**：在元素位于视口内的部分中，于 `targetInset` 范围内按截断高斯分布采样，横向居中、纵向略偏上。
-- **按压**：部分按压在 `pressDelay` 过半时产生 1 px 的按住移动。元素点击会先对该位置做命中检查，检查不通过则跳过；跨进程 frame 内从不发生。释放使用最终位置。
-- **滚动**：`wheelProfile: 'trackpad'`（默认）发送先加速再衰减的滚轮事件，每 18 px 距离一个，间隔约 8 ms；`'wheel'` 发送等量的滚轮事件，每 100 px 一个，间隔 45 ms。两者都发送 1–120 个事件，每个间隔再加上 `pause`，并保持有符号、含小数的滚动总量。显式的 `scrollSteps` 指定事件数。设置 `wheelNotch`（目标平台滚轮一档的像素数）后，`'wheel'` 改为每档发送一个事件，每个事件只沿一个轴滚动，间隔 45 ms，滚动距离取整为整档：一档 100 px 时，`wheel(0, 250)` 滚动三档。instant 模式发送一个携带精确距离的事件。human 模式下把元素滚入视口时，最多用滚轮滚动 3 秒，其余由 Chrome 完成。
+- **按压与连击**：部分按压在 `pressDelay` 过半时产生 1–2 个物理设备像素的离散按住微滑移。元素点击会先对该位置做命中检查，检查不通过则跳过；跨进程 frame 内从不发生。释放使用最终位置。`human` 模式下 `clickCount > 1`（例如双击）会依次派发完整的按下/释放序列（先 `clickCount: 1`，再 `clickCount: 2` 等）并带有真实的点击间隔；`instant` 模式保持单次派发。
+- **滚动**：`wheelProfile: 'trackpad'`（默认）发送先加速再衰减的滚轮事件，每 18 px 距离一个，间隔约 8 ms；`'wheel'` 发送等量的滚轮事件，每 100 px 一个，间隔 45 ms。两者都发送 1–120 个事件，每个间隔再加上 `pause`，并保持有符号、含小数的滚动总量。显式的 `scrollSteps` 指定事件数。设置 `wheelNotch`（目标平台滚轮一档的像素数）后，`'wheel'` 改为每档发送一个事件，每个事件只沿一个轴滚动，间隔 45 ms，滚动距离取整为整档：一档 100 px 时，`wheel(0, 250)` 滚动三档。instant 模式默认发送一个携带精确距离的事件；若配置了 `wheelNotch` 且传入 `onNotch`，同样按 `notchPlan` 逐刻度拆包（间隔 0 ms），让调用方在 `instant` 与 `human` 两种模式下共用同一套逐刻度守卫路径。`mouse.wheel(deltaX, deltaY, { onNotch })`（`MouseWheelOptions`）提供与 `keyboard.type(onSegment)` 对称的逐刻度回调 `onNotch(index, context)`：`context`（`MouseWheelNotchContext`）暴露 `{ deltaX, deltaY, remaining, remainingX, remainingY, pace(ms?) }`，返回 `false` 时以 `status: 'completed'` 提前结束并跳过剩余刻度与未消费的停顿（最后一档无多余尾部停顿），抛错时以 `InputActionError` 中止。human 模式下将元素滚入视口时会穿透开放与闭合 Shadow DOM `<slot>` 链定位元素真正的外层滚动容器，并在每轮滚轮前以及同批相邻物理刻度之间通过 `onNotch` 复核指针下方是否安全（避开 `<input type="number"|"range">`、不透明帧宿主、滚动期间新出现的遮罩与无关局部滚动容器，不安全时提前终止当前批次并移至目标所属滚动区内的安全锚点再滚，无安全锚点则跳过滚轮交给 `DOM.scrollIntoViewIfNeeded`），最多用滚轮滚动 3 秒，其余由 Chrome 完成。
 - **打字**：间隔服从对数正态分布，限制在 `keyDelay` 范围内，并按 QWERTY 键距和双手交替加权；最后一段之后不再追加 `keyDelay` 停顿。`keyDelay` 也接受 `(previous, next, index) => ms` 回调（可在 `InputPolicy` 或 `KeyboardTypeOptions` 中设置），其返回值经由动作的节拍时钟执行并计入 `plannedMs`（并关闭重叠键入，确保每一对字符都触发回调）。小写 `th`、`he`、`in`、`er` 可能重叠按住，规划时长 5–12 ms；修饰键、重复键、非 ASCII 片段、带 `onSegment` 回调或函数式 `keyDelay` 时不重叠。取消时两个键都会释放。
 
 ## 文本与按键
 
-- **`fill()`**：整段替换，使用焦点、选区和一次 `Input.insertText`；目标不可编辑、只读或被禁用时以 `ActionabilityError` 拒绝。
+- **`fill()`**：整段替换，使用焦点、选区和一次 `Input.insertText`（传入 `fill('')` 清空非空值时使用 `Backspace`）；非文本 `<input>` 类型（`checkbox`、`radio`、`file`、`button`、`submit`、`reset`、`range`、`color`、`hidden`、`image`）、不可编辑、只读或被禁用的目标会以 `ActionabilityError` 拒绝。
 - **`type()`**：在当前选区按字素（Intl.Segmenter）逐个提交，也接受字符串片段数组；不会拆开 emoji 代理对、ZWJ 序列或组合字符。`type(text, { replace: true })` 先像 `fill()` 一样选中全部内容，再逐字输入覆盖它；文本为空时用 Backspace 删除原内容。单次最多 100000 个 UTF-16 单元。在 `Element` 上调用时，目标不可编辑、只读或被禁用会以 `ActionabilityError` 拒绝。
-- **按键事件**：`typing: 'keys'`，或 human 模式下的默认 `auto`，会把可输入的 US 布局字符（字母、数字、常用符号、空格）逐个作为按键发送，大写字母与上档符号自动按住 Shift。产生字符的按键先发送 `rawKeyDown`，再发送 `char`，因此与物理按键一样，keydown 处理函数阻止默认行为时不会输入该字符；按住 Control、Alt 或 Meta 时只发送 `rawKeyDown`。keyUp 与 keydown 的 `key`、`code`、键码和位置一致。用 `keyboard.down('Shift')` 按住 Shift 期间，不需要 Shift 的字符改用 `insertText` 输入，以免被按住的 Shift 变成上档字符。中日韩文字、emoji、换行和制表符使用 `insertText`；`typing: 'insertText'` 则全部使用 `insertText`。`characterKey(ch)` 与 `requiresShift(ch)` 复用 `type()` 内部的同一份映射表。
+- **按键事件**：`typing: 'keys'`，或 human 模式下的默认 `auto`，会把可输入的 US 布局字符（字母、数字、常用符号、空格）逐个作为按键发送，大写字母与上档符号自动按住 Shift。产生字符的按键先发送 `rawKeyDown`，再发送 `char`（上档字符同时携带 `unmodifiedText` 与上档 `text`），因此与物理按键一样，keydown 处理函数阻止默认行为时不会输入该字符；按住 Control、Alt 或 Meta 时只发送 `rawKeyDown`。keyUp 与 keydown 的 `key`、`code`、键码和位置一致。用 `keyboard.down('Shift')` 按住 Shift 期间，不需要 Shift 的字符改用 `insertText` 输入，以免被按住的 Shift 变成上档字符。中日韩文字、emoji、换行和制表符使用 `insertText`；`typing: 'insertText'` 则全部使用 `insertText`。`characterKey(ch)` 与 `requiresShift(ch)` 复用 `type()` 内部的同一份映射表。
 - **`press()`**：支持命名键（Enter、Tab、Escape、方向键、Home/End、PageUp/PageDown、F1–F12、Space 等）、修饰键组合与 US 布局字符，例如 `Shift+Tab`、`Control++`；按住 Shift 时发送上档字符。`keyDefinition()`、`characterKey()`、`requiresShift()` 与 `parseChord()` 已导出。
 - **左右键与数字键盘**：`Shift`、`Control`、`Alt`、`Meta` 指左侧按键；`ShiftLeft`、`ShiftRight`、`ControlLeft`、`ControlRight`、`AltLeft`、`AltRight`、`MetaLeft`、`MetaRight` 指定左右。`Numpad0`–`Numpad9`、`NumpadAdd`、`NumpadSubtract`、`NumpadMultiply`、`NumpadDivide`、`NumpadDecimal` 和 `NumpadEnter` 按 Num Lock 开启时的方式输入。这些按键的 keydown、keypress 和 keyup 事件都把 `KeyboardEvent.location` 设为 1（左）、2（右）或 3（数字键盘），`keyDefinition()` 返回相同的 `location`。按键按物理键记录按住状态：`up('ControlLeft')` 会释放用 `down('Control')` 按下的键，`pressedKeys` 按按下时使用的名称列出按键。
 - **macOS 编辑快捷键**：浏览器运行在 macOS 上时，按键事件附带 AppKit 编辑命令（CDP `commands`），因此 `Meta+A` 全选、`Meta+Z` 撤销、`Alt+ArrowLeft` 按词移动、`Control+A` 移到段首等都与 Mac 键盘一致。启动的浏览器按宿主平台判断，`userAgent` 启动选项不影响结果；连接的浏览器按 `Browser.getVersion` 报告的 UA 判断。
-- **`select()`**：通过 DOM 修改选项并派发合成的 input/change 事件（遇到非 `<select>` 或禁用控件时以 `ActionabilityError` 拒绝），不改写 isTrusted；需要指针或按键交互时由调用方显式执行。
+- **`select()`**：在原生 `<select>` 上按 `value` 或去除首尾空白后的可见标签匹配选项（遇到非 `<select>`、禁用控件或无匹配选项时以 `ActionabilityError` 拒绝，并列出可用选项或针对自定义 combobox 给出操作提示）。`human` 模式下单选切换会先聚焦 `<select>` 并通过真实 `ArrowDown`/`ArrowUp` 按键导航；多选及 `instant` 模式通过 DOM 修改并派发 input/change 事件。
 
 `keyboard.type()`、`element.type()` 和 `locator.type()` 接受同步或异步的完成回调 `onSegment(segment, index, context)`。字符串输入按完整字素回调，数组输入按数组项回调；每段得到 Chrome 确认且其字符键已释放后调用一次。`index` 从零开始，只属于本次 `type()`；`completedSegments` 在回调前递增。输入会等待回调结束再发送下一段，并关闭相邻字符的重叠按键，确保读回发生在段边界。页面事件处理函数可能阻止或转换输入，可在回调中读取实际值。第三个参数 `context`（`KeyboardSegmentContext`）提供 `context.next`（最后一段为 `undefined`）与 `await context.pace(ms?)`，可在 `onSegment` 内执行本段与下一段之间的计划停顿——例如先读回快判，再调用 `await context.pace()`，停顿结束后紧接着在下一次按键发出前复核页面与焦点：`context.pace()` 经由 `action.pace()` 计时（以前一次输入发出时刻为基准自动抵扣 `onSegment` 前半段读回已消耗的耗时，而非额外叠加 sleep，并计入 `plannedMs`；同一段内二次无参调用为 no-op，末段无参调用立即 0 ms 返回，显式传入负值/`NaN`/`Infinity` 抛 `RangeError`，调用后 `type()` 不再重复执行回调后的自动停顿）。返回 `false`（或 Promise 解析为 `false`，无论在 `context.pace()` 之前还是之后）表示本段完成后正常提前终止：立即释放本次 `type()` 内部持有的 Shift，跳过剩余段与未消费的停顿，并以 `status: 'completed'` 正常返回。回调耗时计入动作期限，并受取消信号约束；抛错、Promise 拒绝、超时或取消会以 `InputActionError` 停止后续输入并释放托管按键，不重放已完成的文本。中断的段不会调用完成回调，包括清理阶段才得到确认的段。取消会停止等待回调，但无法强制终止其中已运行的任意用户代码。`KeyboardTypeOptions` 与 `KeyboardSegmentContext` 已导出，元素和 Locator 的 `TypeOptions` 在其基础上增加 `replace`。
 
@@ -92,9 +92,9 @@ await field.type(['A', 'B', 'C'], {
 
 点击先把元素滚动到视口内，检查其可见、启用且未被遮挡，并间隔 32 ms 两次取点，确认位置稳定。轨迹结束后会再次检查目标坐标和父 frame 的命中测试。位置改变或目标被遮挡时拒绝按下，绝不自动重新定位或重放点击。
 
-`setChecked(checked)` 是一个完整的输入动作：完整的 `timeout`、取消信号和 `guard` 覆盖读取状态、点击，以及最多 1 s 的等待目标状态。它点击 checkbox 或 radio 本身；当点击控件中心无法命中控件时（例如原生控件隐藏在带样式的 label 之后），改为点击控件的第一个已渲染的 `<label>`。返回 `{ changed, clicked }`，其中 `clicked` 为 `'control'` 或 `'label'`。radio 无法通过点击取消选中，因此对已选中的 radio 调用 `setChecked(false)` 会在发出任何输入前以 `ActionabilityError` 被拒绝；`setChecked(true)` 可以选中未选中的 radio。被禁用的控件（包括位于被禁用的 `<fieldset>` 内或带 `aria-disabled="true"` 的控件）会在同一期限内等待其变为可用；控件被禁用期间，既不点击控件本身，也不点击它的 label。点击后未达到目标状态时报告错误，不会重复点击。普通 `click()` 不会改为点击其他元素。
+`setChecked(checked)` 是一个完整的输入动作：完整的 `timeout`、取消信号和 `guard` 覆盖读取状态、点击，以及最多 1 s 的等待目标状态。它支持原生 checkbox、radio 以及 ARIA 可勾选控件（`role="checkbox"|"radio"|"switch"|"menuitemcheckbox"|"menuitemradio"`），优先点击控件本身，当点击控件中心无法命中控件时（例如原生控件隐藏在带样式的 label 之后），改为点击控件的第一个已渲染的 `<label>`。返回 `{ changed, clicked }`，其中 `clicked` 为 `'control'` 或 `'label'`。radio 无法通过点击取消选中，因此对已选中的 radio 调用 `setChecked(false)` 会在发出任何输入前以 `ActionabilityError` 被拒绝；`setChecked(true)` 可以选中未选中的 radio。被禁用的控件（包括位于被禁用的 `<fieldset>` 内或带 `aria-disabled="true"` 的控件）会在同一期限内等待其变为可用；控件被禁用期间，既不点击控件本身，也不点击它的 label。点击后未达到目标状态时报告错误，不会重复点击。普通 `click()` 不会改为点击其他元素。
 
-鼠标按钮按下期间（包括按住按钮移动时），指针压力为 0.5。human 模式下，首个指针位置在视口 15–85% 范围内随机。在 OOPIF 内悬停时会确认事件确实已投递；只有指针已停在同一坐标时，才额外发送一次探测移动，偏移 0.25 px 或指针网格的一格，该探测本身也会产生可观察的事件。
+鼠标按钮按下期间（包括按住按钮移动时），指针压力为 0.5。human 模式下，首个指针位置从自然视口边缘（内缩 1–4 px，偏重顶部浏览器工具栏边缘）入场，而非从 (0, 0) 跳出。在 OOPIF 内悬停时会确认事件确实已投递；只有指针已停在同一坐标时，才额外发送一次探测移动，偏移 0.25 px 或指针网格的一格，该探测本身也会产生可观察的事件。
 
 ## 守卫函数
 
@@ -198,11 +198,11 @@ await tab.keyboard.compose(
 
 ## 原始输入作用域
 
-`scope.position` 返回最后一次已确认移动的 `{ x, y, placed }` 坐标快照，单位为视口 CSS 像素；快照已冻结且只读。在提供初始 `pointer` 或至少确认过一次移动之前，`placed` 为 `false`，从而区分“未落点”和“已确认位于 `(0, 0)`”。它也包含取消清理阶段才收到成功回包的移动：运行中断后先等待 `error.cleanup`，再读取 `scope.position`（或 `cleanup.report.finalPosition`）。失败或未确认的移动不会更新它。第一次移动确认前，返回创建时传入的 `pointer`（`placed: true`），未提供时为 `{ x: 0, y: 0, placed: false }`；human 模式规划时选出的随机起点不算已确认坐标。它只跟踪本作用域托管鼠标的移动，不查询 Chrome，之前取得的快照也不会改变。下一次运行同样使用这份状态作为起点。
+`scope.position` 返回最后一次已确认移动的 `{ x, y, placed }` 坐标快照，单位为视口 CSS 像素；快照已冻结且只读。在提供初始 `pointer` 或至少确认过一次移动之前，`placed` 为 `false`，从而区分“未落点”和“已确认位于 `(0, 0)`”。它也包含取消清理阶段才收到成功回包的移动：运行中断后先等待 `error.cleanup`，再读取 `scope.position`（或 `cleanup.report.finalPosition`）。失败或未确认的移动不会更新它。第一次移动确认前，返回创建时传入的 `pointer`（`placed: true`），未提供时为 `{ x: 0, y: 0, placed: false }`；human 模式规划时选出的视口边缘入场点不算已确认坐标。它只跟踪本作用域托管鼠标的移动，不查询 Chrome，之前取得的快照也不会改变。下一次运行同样使用这份状态作为起点。
 
 `sent` 也统计作用域回调发出的原始输入命令，包括发往其他连接的命令；计数发生在传输派发时，而非调用刚进入队列时。
 
-`browser.inputScope(session)` 或导出的 `createInputScope(session, { policy?, mac?, pageEvents?, pointer? })` 为 target session 创建可复用的作用域工厂。每次 `run()` 提供新的鼠标、键盘和 composition 控制器，共用一个期限、原 `guard` 和一份最终报告。指针位置会延续：每次运行的鼠标从 Chrome 最后确认的上一次运行的指针位置开始，因此不必为了把指针放回原处而发送移动。`pointer` 指定第一次运行的起始位置，例如作用域驱动标签页的页面时传入 `tab.mouse.position`；不指定时，第一次运行与新建的 `Mouse` 一样，从 (0, 0) 开始，human 模式下从视口内的随机点开始。同级控制器的调用串行执行；按住的按键、按钮和 composition 会按逆序清理，之后连接队列才交给下一个所有者。显式调用 `up()` 或 `cancel()` 可提前释放。已有按钮被按住时，点击或拖动不能替换它。
+`browser.inputScope(session)` 或导出的 `createInputScope(session, { policy?, mac?, pageEvents?, pointer? })` 为 target session 创建可复用的作用域工厂。每次 `run()` 提供新的鼠标、键盘和 composition 控制器，共用一个期限、原 `guard` 和一份最终报告。指针位置会延续：每次运行的鼠标从 Chrome 最后确认的上一次运行的指针位置开始，因此不必为了把指针放回原处而发送移动。`pointer` 指定第一次运行的起始位置，例如作用域驱动标签页的页面时传入 `tab.mouse.position`；不指定时，第一次运行与新建的 `Mouse` 一样，从 (0, 0) 开始，human 模式下从自然视口边缘附近入场。同级控制器的调用串行执行；按住的按键、按钮和 composition 会按逆序清理，之后连接队列才交给下一个所有者。显式调用 `up()` 或 `cancel()` 可提前释放。已有按钮被按住时，点击或拖动不能替换它。
 
 ```ts
 const session = await browser.attachSession(tab.id);
