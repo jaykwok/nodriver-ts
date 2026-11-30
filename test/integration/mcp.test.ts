@@ -290,7 +290,9 @@ test('MCP disconnect leaves externally connected Chrome and its tabs alive', asy
     await client.close();
     await server.close();
     expect(owner.closed).toBe(false);
-    const tab = owner.tabs.find((t) => !existing.has(t.id))!;
+    const tab =
+      owner.tabs.find((t) => !existing.has(t.id)) ??
+      (await owner.waitForTab((t) => !existing.has(t.id), { timeout: 5000 }));
     expect(await tab.evaluate('2+2')).toBe(4);
   } finally {
     await client.close();

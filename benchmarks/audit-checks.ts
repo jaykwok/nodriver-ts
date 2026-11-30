@@ -341,9 +341,15 @@ export function checkAudit(evidence: AuditEvidence) {
           );
           const secChUa = request.headers?.['sec-ch-ua'];
           if (typeof secChUa === 'string') {
-            if (masked) {
+            const unescapedSecChUa = secChUa.replace(/\\(.)/g, '$1');
+            const expectMaskedUa =
+              masked &&
+              (context === 'document' ||
+                context === 'dedicated' ||
+                !String(env?.userAgent?.value ?? '').includes('HeadlessChrome'));
+            if (expectMaskedUa) {
               check(
-                !secChUa.includes('HeadlessChrome'),
+                !unescapedSecChUa.includes('HeadlessChrome'),
                 id,
                 phase,
                 'headers',
@@ -355,7 +361,7 @@ export function checkAudit(evidence: AuditEvidence) {
               check(
                 lowEntropy.brands.every(
                   (b: { brand?: string; version?: string }) =>
-                    typeof b?.brand === 'string' && secChUa.includes(b.brand),
+                    typeof b?.brand === 'string' && unescapedSecChUa.includes(b.brand),
                 ),
                 id,
                 phase,

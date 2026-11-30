@@ -214,6 +214,7 @@ describe('Runtime remains disabled and helpers avoid main-world patches', () => 
     const fixture = await fixtureServer();
     const browser = await Browser.launch({
       automationControlled: true,
+      transport: 'websocket',
       headless: process.env.NODRIVER_HEADFUL !== '1',
     });
     try {

@@ -22,6 +22,7 @@ describe('navigation and lifecycle failures', () => {
       Browser.launch({
         headless: process.env.NODRIVER_HEADFUL !== '1',
         executablePath: process.execPath,
+        transport: 'websocket',
         timeout: 1000,
       }),
     );
@@ -195,7 +196,11 @@ describe('navigation and lifecycle failures', () => {
     const profile = await mkdtemp(join(tmpdir(), 'nodriver-persistent-'));
     const activePort = join(profile, 'DevToolsActivePort');
     const launch = () =>
-      Browser.launch({ headless: process.env.NODRIVER_HEADFUL !== '1', userDataDir: profile });
+      Browser.launch({
+        headless: process.env.NODRIVER_HEADFUL !== '1',
+        transport: 'websocket',
+        userDataDir: profile,
+      });
     try {
       // A Chrome killed before a clean shutdown leaves the file; nothing answers on its port.
       const gone = await serve({ hostname: '127.0.0.1', fetch: () => new Response('') });

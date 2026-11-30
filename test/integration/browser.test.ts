@@ -376,9 +376,11 @@ describe('browser and page', () => {
     const tab = await external.newTab();
     await external.close();
     expect(await browser.cdp.send('Browser.getVersion')).toBeDefined();
-    const original = browser.tabs.find((t) => t.id === tab.id);
+    const original =
+      browser.tabs.find((t) => t.id === tab.id) ??
+      (await browser.waitForTab((t) => t.id === tab.id, { timeout: 5000 }));
     expect(original).toBeDefined();
-    await original?.close();
+    await original.close();
   });
   test('pipe transport launch/roundtrip/cleanup; close is idempotent', async () => {
     const pipe = await Browser.launch({
