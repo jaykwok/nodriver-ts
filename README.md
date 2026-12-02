@@ -1,5 +1,13 @@
 # nodriver-ts
 
+> [!IMPORTANT]
+> **This repository is archived and no longer maintained.**
+>
+> `nodriver-ts` has evolved into its agent-native, low-trace successor: **[StealthCDP (`stealthcdp`)](https://github.com/jaykwok/stealthcdp)** — featuring a split `stealthcdp` / `stealthcdp/raw` API, a redesigned 6-tool dual-era MCP server (`2026-07-28` + `2025-*`), and a zero-token CLI.
+>
+> - **GitHub:** https://github.com/jaykwok/stealthcdp
+> - **npm:** https://www.npmjs.com/package/stealthcdp (`npm install stealthcdp`)
+
 TypeScript redesign of [nodriver](https://github.com/ultrafunkamsterdam/nodriver): Chrome, Chromium and Edge automation over the Chrome DevTools Protocol (CDP), with no WebDriver and no `Runtime.enable`, plus a built-in [Model Context Protocol](https://modelcontextprotocol.io/specification/2026-07-28) server for agents.
 
 [简体中文](README.zh-CN.md)

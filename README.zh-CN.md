@@ -1,5 +1,13 @@
 # nodriver-ts
 
+> [!IMPORTANT]
+> **本仓库已归档，不再维护。**
+>
+> `nodriver-ts` 已正式演进并重构为面向 Agent 的低痕迹继任项目：**[StealthCDP (`stealthcdp`)](https://github.com/jaykwok/stealthcdp)** —— 提供高层/底层分离的 `stealthcdp` 与 `stealthcdp/raw` 入口、全新 6 工具双代自适应 MCP 服务端（`2026-07-28` + `2025-*`）以及零 Token CLI 客户端。
+>
+> - **GitHub：** https://github.com/jaykwok/stealthcdp
+> - **npm：** https://www.npmjs.com/package/stealthcdp（`npm install stealthcdp`）
+
 基于 [nodriver](https://github.com/ultrafunkamsterdam/nodriver) 重新设计的 TypeScript 实现：通过 Chrome DevTools Protocol（CDP）自动化 Chrome、Chromium 和 Edge，不使用 WebDriver，也不发送 `Runtime.enable`，并内置面向 agent 的 [Model Context Protocol](https://modelcontextprotocol.io/specification/2026-07-28) 服务。
 
 [English](README.md)
